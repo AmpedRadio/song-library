@@ -25,6 +25,7 @@ use AmpedRadio\TrackMetadata\Source\TrackCandidate;
 use AmpedRadio\TrackMetadata\Source\TrackQuery;
 use AmpedRadio\TrackMetadata\TrackProfile;
 use AmpedRadio\TrackMetadata\TrackProfiler;
+use Closure;
 use Override;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -81,6 +82,60 @@ final class SongLibrarySafetyTest extends TestCase
         [$song] = $this->library->lookUpDue();
 
         self::assertSame([SongStatus::Found, 'Smooth', self::SMOOTH], [$song->status, $song->title, $song->isrc]);
+    }
+
+    #[Test]
+    public function it_replaces_a_wrong_isrc_when_the_names_found_the_song(): void
+    {
+        // Some services look for the names by themselves when the ISRC does not fit.
+        $smooth = new TrackCandidate('test', '1', 'Santana', 'Smooth', isrcs: [self::SMOOTH]);
+        $this->library = $this->library($this->service(static fn(): array => [$smooth]));
+        $this->remember('Santana', 'Smooth', isrc: self::MARIA);
+
+        self::assertSame(self::SMOOTH, $this->library->lookUpDue()[0]->isrc);
+    }
+
+    /**
+     * @param list<string>|null $isrcs
+     */
+    #[Test]
+    #[TestWith([[self::SMOOTH, self::MARIA], 1], 'it has the ISRC')]
+    #[TestWith([[], 1], 'it has no ISRC')]
+    #[TestWith([[self::MARIA], 2], 'it has another ISRC')]
+    #[TestWith([null, 2], 'nothing is found')]
+    public function it_only_looks_again_when_the_isrc_is_in_doubt(?array $isrcs, int $times): void
+    {
+        $searches = 0;
+        $found = $isrcs === null ? [] : [new TrackCandidate('test', '1', 'Santana', 'Smooth', isrcs: $isrcs)];
+        $this->library = $this->library($this->service(static function () use (&$searches, $found): array {
+            $searches++;
+
+            return $found;
+        }));
+        $this->remember('Santana', 'Smooth', isrc: self::SMOOTH);
+        $this->library->lookUpDue();
+
+        self::assertSame($times, $searches);
+    }
+
+    #[Test]
+    public function it_looks_again_after_another_song_was_found_even_when_a_service_is_down(): void
+    {
+        $this->finder->answer('Smooth', 'Santana', 'Maria Maria', problems: ['test' => 'It is down.']);
+        $this->remember('Santana', 'Smooth', isrc: self::MARIA);
+        $this->library->lookUpDue();
+
+        self::assertSame(['Smooth', 'Smooth'], $this->finder->lookedUp);
+    }
+
+    #[Test]
+    public function it_does_not_look_again_when_a_service_is_down(): void
+    {
+        $this->finder->fail('Smooth');
+        $this->remember('Santana', 'Smooth', isrc: self::SMOOTH);
+        $this->library->lookUpDue();
+
+        self::assertSame(['Smooth'], $this->finder->lookedUp);
     }
 
     #[Test]
@@ -348,9 +403,18 @@ final class SongLibrarySafetyTest extends TestCase
             self::SMOOTH => new TrackCandidate('test', '1', 'Santana', 'Smooth', isrcs: [self::SMOOTH]),
             self::MARIA => new TrackCandidate('test', '2', 'Santana', 'Maria Maria', isrcs: [self::MARIA]),
         ];
+
+        return $this->service(static fn(TrackQuery $query): array => $query->isrc === null ? array_values($songs) : [$songs[$query->isrc]]);
+    }
+
+    /**
+     * @param Closure(TrackQuery): list<TrackCandidate> $search
+     */
+    private function service(Closure $search): SongFinderInterface
+    {
         $source = self::createStub(SourceInterface::class);
         $source->method('name')->willReturn('test');
-        $source->method('search')->willReturnCallback(static fn(TrackQuery $query): array => $query->isrc === null ? array_values($songs) : [$songs[$query->isrc]]);
+        $source->method('search')->willReturnCallback($search);
         $source->method('complete')->willReturnArgument(0);
 
         return new TrackMetadataFinder(new TrackProfiler(new ProfilerConfig(sources: [$source])));

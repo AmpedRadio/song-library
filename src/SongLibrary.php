@@ -22,6 +22,7 @@ use AmpedRadio\SongLibrary\Storage\SongPage;
 use AmpedRadio\SongLibrary\Storage\SongStorageInterface;
 use AmpedRadio\TrackMetadata\Lookup\LookupResult;
 use AmpedRadio\TrackMetadata\Lookup\MatchScorer;
+use AmpedRadio\TrackMetadata\Lookup\TrackMatch;
 use AmpedRadio\TrackMetadata\Name\IsrcParser;
 use AmpedRadio\TrackMetadata\TrackProfile;
 use DateTimeImmutable;
@@ -513,21 +514,32 @@ final readonly class SongLibrary
     private function result(Song $song): LookupResult
     {
         $result = $this->answer($song);
+        $isAbout = $this->isAbout($song, $result);
+        $usable = $isAbout ? $result : $this->nothing($result->problems);
 
-        if ($this->isAbout($song, $result)) {
-            return $result;
+        if ($song->isrcToLookUp() === null || $song->isCorrected('isrc') || ($isAbout && ! $this->doubtsIsrc($song, $result))) {
+            return $usable;
         }
 
-        if ($song->isrcToLookUp() !== null) {
-            // It was reported with another song's ISRC. The names can still find the right one.
-            $again = $this->answer($song->withoutIsrc());
+        // It may have been reported with another song's ISRC. The names can still find the right one.
+        $again = $this->answer($song->withoutIsrc());
 
-            if ($this->isAbout($song, $again)) {
-                return $again;
-            }
+        return $again->confidence > 0.0 && $this->isAbout($song, $again) ? $again : $usable;
+    }
+
+    /**
+     * Whether nothing was found with the ISRC of a song, or only recordings that have another one.
+     */
+    private function doubtsIsrc(Song $song, LookupResult $result): bool
+    {
+        if ($result->confidence <= 0.0) {
+            // When a service is down, the song is tried again soon anyway.
+            return $result->problems === [];
         }
 
-        return $this->nothing($result->problems);
+        $isrcs = array_merge(...array_map(static fn(TrackMatch $match): array => $match->candidate->isrcs, $result->matches));
+
+        return $isrcs !== [] && ! in_array($song->isrcToLookUp(), $isrcs, true);
     }
 
     private function answer(Song $song): LookupResult

@@ -51,7 +51,8 @@ If your `TrackProfiler` has a cache, keep its `cacheTtl` shorter than these time
 
 Lookups use the names, album, label, ISRC and length that were reported first, or that a person corrected. What an earlier lookup found is not used, so that a wrong match cannot confirm itself.
 
-- A result about another artist or title counts as not found. When the song was reported with an ISRC, it is looked up once more by its names.
+- A result about another artist or title counts as not found.
+- When a song was reported with an ISRC, and nothing was found with it or the match has another one, the song is looked up once more by its names. That way, a wrong ISRC is replaced.
 - Links have to go to the service that they name. Other links, and addresses that are not safe, are left out.
 - `$song->confidence` says how sure the match is, from 0 to 1.
 
