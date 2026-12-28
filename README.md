@@ -5,18 +5,22 @@ Remembers the songs a radio station or stream plays, so that each one is only lo
 
 > Early development: settings and class names can still change before version 1.0.
 
-Stations play the same songs again and again. This package keeps what [Track Metadata](https://github.com/AmpedRadio/track-metadata) found about each one, such as the album, artwork and links, and uses it for every play on every station. Fix a song once, and it is right everywhere.
+- Finds the album, artwork and links of each song with [Track Metadata](https://github.com/AmpedRadio/track-metadata), and keeps them for every play on every station.
+- Knows that "BEATLES - Help (2009 Remaster)" and "The Beatles - Help!" are the same song.
+- Lets you fix a song once, so that it is right everywhere. A lookup never changes what a person corrected.
 
 ## Requirements
 
 - PHP 8.5+ with the `mbstring` and `pdo` extensions, and those that Track Metadata needs
-- SQLite, MySQL, MariaDB or PostgreSQL, unless you bring your own storage
+- SQLite, MySQL, MariaDB or PostgreSQL, or [your own storage](docs/storage.md#your-own-storage)
 
 ## Installation
 
 ```bash
 composer require ampedradio/song-library
 ```
+
+Then [create the tables](docs/storage.md).
 
 ## Usage
 
@@ -27,13 +31,7 @@ use AmpedRadio\SongLibrary\SongLibrary;
 use AmpedRadio\SongLibrary\Storage\SqlSongStorage;
 use AmpedRadio\TrackMetadata\TrackProfiler;
 
-$storage = new SqlSongStorage($pdo);
-$library = new SongLibrary($storage, new TrackMetadataFinder(new TrackProfiler()));
-
-// Once, in a migration
-foreach ($storage->schema() as $statement) {
-    $pdo->exec($statement);
-}
+$library = new SongLibrary(new SqlSongStorage($pdo), new TrackMetadataFinder(new TrackProfiler()));
 
 // For every song that plays. This never uses the network
 $song = $library->remember(new SongReport('Santana', 'Smooth'));
@@ -47,39 +45,14 @@ $song->artwork;
 $song->links;
 ```
 
-A `SongReport` can also have an `album`, `label`, `isrc` and `duration`. Only give the length of the song itself, not how long it was played. The ISRC and length are kept from the first report of a song, so that a later wrong one cannot spoil it for every station.
+The online services have their own limits and terms. Read [Choosing services](https://github.com/AmpedRadio/track-metadata/blob/master/docs/choosing-services.md) before you go live.
 
-Set up `TrackProfiler` with the services you want and a `userAgent` that names your app. [Choosing services](https://github.com/AmpedRadio/track-metadata/blob/master/docs/choosing-services.md) helps with that, and explains the terms of each one.
+## Documentation
 
-### What is the same song
-
-Case, accents, punctuation, a leading "The", featured artists and "Remastered" make no difference. Another version, another remix, or a length that differs by more than 45 seconds is a song of its own.
-
-An ISRC also finds a song, but only when the artist and title are alike, because files can carry the wrong one. When a lookup shows that two spellings are one song, they are joined and both IDs keep working.
-
-[Recognizing songs](docs/recognizing-songs.md) has the details.
-
-### When songs are looked up
-
-New songs are looked up the next time `lookUpDue()` runs. Songs that were found are refreshed every 30 days, and those that were not are tried again after longer and longer waits.
-
-[Looking songs up](docs/looking-songs-up.md) shows how to change this, how to log failures, and how to use your own lookup.
-
-### Correcting songs
-
-```php
-$song = $library->correct($id, artist: 'Santana', title: 'Smooth');
-$song = $library->merge($duplicateId, $id);
-$song = $library->split($duplicateId);
-```
-
-A lookup never changes what a person corrected. `split()` undoes a merge, also one that a lookup made.
-
-[Correcting songs](docs/correcting-songs.md) says which one to use when.
-
-### Storage
-
-[Storage](docs/storage.md) covers the tables, upgrading, transactions, and how to keep songs somewhere else.
+- [Recognizing songs](docs/recognizing-songs.md): what counts as the same song
+- [Looking songs up](docs/looking-songs-up.md): when it happens, failures, and your own lookup
+- [Correcting songs](docs/correcting-songs.md): fixing, merging and splitting
+- [Storage](docs/storage.md): tables, upgrading and transactions
 
 ## Development
 
