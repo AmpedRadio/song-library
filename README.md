@@ -3,7 +3,7 @@ Song Library
 
 Remembers the songs a radio station or stream plays, so that each one is only looked up once.
 
-> Early development: there is no release yet, and settings and class names can still change.
+> Early development: settings and class names can still change before version 1.0.
 
 Stations play the same songs again and again. This package keeps what [Track Metadata](https://github.com/AmpedRadio/track-metadata) found about each one, such as the album, artwork and links, and uses it for every play on every station. Fix a song once, and it is right everywhere.
 
@@ -11,6 +11,12 @@ Stations play the same songs again and again. This package keeps what [Track Met
 
 - PHP 8.5+ with the `mbstring` and `pdo` extensions, and those that Track Metadata needs
 - SQLite, MySQL, MariaDB or PostgreSQL, unless you bring your own storage
+
+## Installation
+
+```bash
+composer require ampedradio/song-library
+```
 
 ## Usage
 
@@ -105,6 +111,10 @@ composer check
 ```
 
 The MySQL and PostgreSQL tests are skipped unless you set `TEST_MYSQL_DSN` and `TEST_PGSQL_DSN`, and the `USER` and `PASSWORD` for each.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) to report a problem privately, and for advice on using the package safely.
 
 ## License
 
