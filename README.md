@@ -53,66 +53,33 @@ Set up `TrackProfiler` with the services you want and a `userAgent` that names y
 
 ### What is the same song
 
-Case, accents, punctuation, a leading "The", featured artists and "Remastered" make no difference. These are songs of their own:
-
-- Another version, such as live, acoustic or a radio edit
-- Another remix
-- A length that differs by more than 45 seconds
+Case, accents, punctuation, a leading "The", featured artists and "Remastered" make no difference. Another version, another remix, or a length that differs by more than 45 seconds is a song of its own.
 
 An ISRC also finds a song, but only when the artist and title are alike, because files can carry the wrong one. When a lookup shows that two spellings are one song, they are joined and both IDs keep working.
 
+[Recognizing songs](docs/recognizing-songs.md) has the details.
+
 ### When songs are looked up
 
-| Song | Looked up |
-|---|---|
-| New | The next time `lookUpDue()` runs |
-| Found | Again after 30 days, because links and pictures can change |
-| Not found | After 1, 4, 16 and 64 days, and then every 90 days |
-| A service was down | After an hour, and then after longer waits of up to a day |
+New songs are looked up the next time `lookUpDue()` runs. Songs that were found are refreshed every 30 days, and those that were not are tried again after longer and longer waits.
 
-Change this with `LibraryConfig`:
-
-```php
-use AmpedRadio\SongLibrary\Config\LibraryConfig;
-
-$library = new SongLibrary($storage, $finder, new LibraryConfig(
-    lengthTolerance: 30.0,
-    refreshAfterDays: 60,
-    refreshAfterDaysBySource: ['itunes' => 1],
-));
-```
-
-`refreshAfterDaysBySource` takes the names `itunes`, `musicbrainz`, `cover-art-archive` and `theaudiodb`, or the name of your own source.
-
-Pass a PSR-3 `logger` to `SongLibrary` to hear when a service could not answer, such as because of a wrong key.
-
-If your `TrackProfiler` has a cache, keep its `cacheTtl` shorter than these times, or a refresh gets the old answer.
+[Looking songs up](docs/looking-songs-up.md) shows how to change this, how to log failures, and how to use your own lookup.
 
 ### Correcting songs
 
 ```php
-use AmpedRadio\SongLibrary\Song\SongStatus;
-
-$library->search(status: SongStatus::NotFound);
-
 $song = $library->correct($id, artist: 'Santana', title: 'Smooth');
-$library->merge($duplicateId, $id);
-$library->split($duplicateId);
+$song = $library->merge($duplicateId, $id);
+$song = $library->split($duplicateId);
 ```
 
-A lookup never changes what a person corrected. With another artist, title or ISRC, the song is looked up again. The first reported names stay in `originalArtist` and `originalTitle`.
+A lookup never changes what a person corrected. `split()` undoes a merge, also one that a lookup made.
 
-`correct()` and `merge()` return the song that stays, which can have another ID. `correct()` can also set the `album`, `label`, `isrc` and `duration`.
+[Correcting songs](docs/correcting-songs.md) says which one to use when.
 
-`split()` undoes a merge, also one that a lookup made. Both songs are looked up again, and lookups never join them again.
+### Storage
 
-### Transactions
-
-When your app has a transaction open, the library's work is kept or undone together with it. MariaDB may then throw a `StorageException` when another process saved something in between. Start your transaction again.
-
-### Your own storage or lookup
-
-Implement `SongStorageInterface`, and extend `SongStorageTestCase` in your tests to check it. Implement `SongFinderInterface` to look songs up somewhere else.
+[Storage](docs/storage.md) covers the tables, upgrading, transactions, and how to keep songs somewhere else.
 
 ## Development
 
