@@ -67,13 +67,15 @@ interface SongStorageInterface
     public function moveKeys(string $fromSongId, string $toSongId): void;
 
     /**
-     * Songs that were merged into this one, and not those that were merged into them.
+     * Songs that were merged into any of these, and not those that were merged into them.
+     *
+     * @param list<string> $intoIds Up to a few thousand.
      *
      * @return list<Song> In the order of their IDs.
      *
      * @throws StorageException
      */
-    public function findMerged(string $intoId): array;
+    public function findMerged(array $intoIds): array;
 
     /**
      * @return list<Song> In the order of their IDs.

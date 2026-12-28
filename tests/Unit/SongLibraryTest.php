@@ -356,6 +356,24 @@ final class SongLibraryTest extends TestCase
     }
 
     #[Test]
+    public function it_gives_every_id_that_leads_to_the_songs_it_finds(): void
+    {
+        $first = $this->remember('Prince', 'Kiss');
+        $second = $this->remember('Prince & The Revolution', 'Kiss');
+        $third = $this->remember('Prins', 'Kis');
+        $this->clock->time = $this->clock->time->modify('+1 second');
+        $other = $this->remember('Prins', 'Purple Rain');
+        $this->library->merge($first->id, $second->id);
+        $this->library->merge($second->id, $third->id);
+        $this->library->correct($third->id, artist: 'Prince', title: 'Kiss');
+
+        self::assertSame([$third->id, $second->id, $first->id], $this->library->searchIds('PRINCE kiss'));
+        self::assertSame([$other->id], $this->library->searchIds('purple'));
+        self::assertSame([], $this->library->searchIds('missing'));
+        self::assertSame([$other->id], $this->library->searchIds('p', limit: 1));
+    }
+
+    #[Test]
     #[TestWith([0])]
     #[TestWith([501])]
     public function it_refuses_a_limit_that_makes_no_sense(int $limit): void

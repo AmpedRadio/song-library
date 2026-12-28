@@ -2,6 +2,16 @@
 
 Notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `searchIds()` gives the IDs that lead to the songs with some words, also those of songs that were merged. Use it to find what your app saved with those IDs.
+
+### Changed
+
+- **Breaking:** `findMerged()` in your own `SongStorageInterface` takes a list of IDs. `SongStorageTestCase` checks this.
+
 ## [0.2.1] - 2026-12-28
 
 ### Added

@@ -87,9 +87,9 @@ final class MemorySongStorage implements SongStorageInterface
     }
 
     #[Override]
-    public function findMerged(string $intoId): array
+    public function findMerged(array $intoIds): array
     {
-        return array_reverse(array_values(array_filter($this->songs, static fn(Song $song): bool => $song->mergedInto === $intoId)));
+        return array_reverse(array_values(array_filter($this->songs, static fn(Song $song): bool => in_array($song->mergedInto, $intoIds, true))));
     }
 
     #[Override]

@@ -256,9 +256,9 @@ final class SqlSongStorage implements SongStorageInterface
     }
 
     #[Override]
-    public function findMerged(string $intoId): array
+    public function findMerged(array $intoIds): array
     {
-        return $this->select('merged_into = ?', [$intoId], 'id');
+        return $intoIds === [] ? [] : $this->select('merged_into IN (' . implode(', ', array_fill(0, count($intoIds), '?')) . ')', $intoIds, 'id');
     }
 
     #[Override]

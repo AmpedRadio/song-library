@@ -36,6 +36,16 @@ Always use the song that you get back. After two songs became one, it can have a
 | One song is in the library twice | `merge($duplicateId, $id)` |
 | Two songs were joined by mistake | `split($id)` |
 
+## Finding what your app saved
+
+Your app can have saved a song's ID under its old names, or the ID of a song that was merged. `searchIds()` gives all IDs that lead to the songs with some words:
+
+```php
+$ids = $library->searchIds('santana smooth');
+```
+
+It looks at up to 500 songs, the newest first.
+
 ## Merging
 
 ```php
