@@ -1,0 +1,273 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AmpedRadio\SongLibrary\Song;
+
+use AmpedRadio\TrackMetadata\Link\ArtistImage;
+use AmpedRadio\TrackMetadata\Link\ArtworkLink;
+use AmpedRadio\TrackMetadata\Link\ServiceLink;
+use AmpedRadio\TrackMetadata\Lookup\LookupResult;
+use DateTimeImmutable;
+use NoDiscard;
+
+/**
+ * A song in the library, with everything that was found about it.
+ *
+ * Songs never change. Every change gives a new one. Times are in UTC.
+ */
+final readonly class Song
+{
+    /**
+     * @param string $artist The best name known, ready to show.
+     * @param string $title The best title known, ready to show.
+     * @param string $originalArtist As it was first reported. This never changes.
+     * @param string $originalTitle As it was first reported. This never changes.
+     * @param float|null $duration In seconds.
+     * @param list<ServiceLink> $links One per music service.
+     * @param list<ArtworkLink> $artwork The suggested one is first.
+     * @param list<ArtistImage> $artistImages
+     * @param float $confidence How sure the match is, from 0 to 1.
+     * @param int $misses How many times in a row nothing was found.
+     * @param DateTimeImmutable|null $nextLookUpAt Null when the song is not looked up any more.
+     * @param list<string> $correctedFields What a person has set, such as "title". A lookup never changes these.
+     * @param string|null $mergedInto The ID of the song that this one turned out to be.
+     */
+    public function __construct(
+        public string $id,
+        public string $artist,
+        public string $title,
+        public string $originalArtist,
+        public string $originalTitle,
+        public DateTimeImmutable $createdAt,
+        public SongStatus $status = SongStatus::New,
+        public ?string $album = null,
+        public ?string $label = null,
+        public ?string $isrc = null,
+        public ?string $genre = null,
+        public ?int $year = null,
+        public ?float $duration = null,
+        public array $links = [],
+        public array $artwork = [],
+        public array $artistImages = [],
+        public float $confidence = 0.0,
+        public int $misses = 0,
+        public ?DateTimeImmutable $lookedUpAt = null,
+        public ?DateTimeImmutable $nextLookUpAt = null,
+        public array $correctedFields = [],
+        public ?string $mergedInto = null,
+    ) {}
+
+    /**
+     * The artist to look up: the corrected one, or else the one that was reported.
+     */
+    public function artistToLookUp(): string
+    {
+        return $this->isCorrected('artist') ? $this->artist : $this->originalArtist;
+    }
+
+    /**
+     * The title to look up, with its version: the corrected one, or else the one that was reported.
+     */
+    public function titleToLookUp(): string
+    {
+        return $this->isCorrected('title') ? $this->title : $this->originalTitle;
+    }
+
+    public function isCorrected(string $field): bool
+    {
+        return in_array($field, $this->correctedFields, strict: true);
+    }
+
+    /**
+     * Whether a report has nothing to add.
+     */
+    public function hasDetailsFrom(SongReport $report): bool
+    {
+        $details = ['album' => $report->album, 'label' => $report->label, 'isrc' => $report->isrc, 'duration' => $report->duration];
+        $known = ['album' => $this->album, 'label' => $this->label, 'isrc' => $this->isrc, 'duration' => $this->duration];
+
+        return array_all($details, fn(string|float|null $value, string $field): bool => $value === null || $known[$field] !== null || $this->isCorrected($field));
+    }
+
+    /**
+     * Fills in what is still missing.
+     */
+    #[NoDiscard]
+    public function withDetailsFrom(SongReport $report): self
+    {
+        return $this->withMissing($report->album, $report->label, $report->isrc, $report->duration);
+    }
+
+    #[NoDiscard]
+    public function dueAt(?DateTimeImmutable $time): self
+    {
+        return clone($this, ['nextLookUpAt' => $time]);
+    }
+
+    /**
+     * Takes over what a lookup found. What a person corrected stays.
+     */
+    #[NoDiscard]
+    public function found(LookupResult $result, DateTimeImmutable $at): self
+    {
+        $track = $result->track;
+        $isComplete = $result->problems === [];
+        $values = [
+            'artist' => CleanText::from($track->displayArtist) ?? $this->artist,
+            'title' => CleanText::from($track->displayTitle) ?? $this->title,
+            'album' => CleanText::from($track->album) ?? $this->album,
+            'label' => CleanText::from($track->label) ?? $this->label,
+            'isrc' => $track->isrc ?? $this->isrc,
+        ];
+
+        return clone($this, [
+            ...array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
+            'genre' => CleanText::from($track->genre) ?? $this->genre,
+            'year' => $track->year ?? $this->year,
+            // A service that could not be reached may have supplied some of these the last time.
+            'links' => $isComplete ? $result->links : $this->combinedLinks($result->links, $this->links),
+            'artwork' => $isComplete || $result->artwork !== [] ? $result->artwork : $this->artwork,
+            'artistImages' => $isComplete || $result->artistImages !== [] ? $result->artistImages : $this->artistImages,
+            'status' => SongStatus::Found,
+            'confidence' => $result->confidence,
+            'misses' => 0,
+            'lookedUpAt' => $at,
+        ]);
+    }
+
+    /**
+     * Notes that nothing was found. A song that was found before keeps what it has.
+     */
+    #[NoDiscard]
+    public function notFound(DateTimeImmutable $at, DateTimeImmutable $next): self
+    {
+        return clone($this, [
+            'status' => $this->status === SongStatus::Found ? SongStatus::Found : SongStatus::NotFound,
+            'misses' => $this->misses + 1,
+            'lookedUpAt' => $at,
+            'nextLookUpAt' => $next,
+        ]);
+    }
+
+    /**
+     * Notes that a lookup failed, without saying anything about the song.
+     */
+    #[NoDiscard]
+    public function notAnswered(DateTimeImmutable $at, DateTimeImmutable $next): self
+    {
+        return clone($this, ['lookedUpAt' => $at, 'nextLookUpAt' => $next]);
+    }
+
+    /**
+     * @param array<'artist'|'title'|'album'|'label'|'isrc', string|null> $values
+     */
+    #[NoDiscard]
+    public function correctedWith(array $values): self
+    {
+        return clone($this, [
+            ...$values,
+            'correctedFields' => array_values(array_unique([...$this->correctedFields, ...array_keys($values)])),
+        ]);
+    }
+
+    /**
+     * Forgets what was found, because it was about another song.
+     */
+    #[NoDiscard]
+    public function startedOver(DateTimeImmutable $next): self
+    {
+        $values = ['album' => null, 'label' => null, 'isrc' => null];
+
+        return clone($this, [
+            ...array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
+            'genre' => null,
+            'year' => null,
+            'links' => [],
+            'artwork' => [],
+            'artistImages' => [],
+            'status' => SongStatus::New,
+            'confidence' => 0.0,
+            'misses' => 0,
+            'lookedUpAt' => null,
+            'nextLookUpAt' => $next,
+        ]);
+    }
+
+    /**
+     * Takes over what another entry for the same song knows, and this one does not.
+     */
+    #[NoDiscard]
+    public function combinedWith(self $other): self
+    {
+        $corrected = ['album' => $other->album, 'label' => $other->label, 'isrc' => $other->isrc];
+        $song = $this
+            ->correctedWith(array_filter($corrected, fn(string $field): bool => $other->isCorrected($field) && ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY))
+            ->withMissing($other->album, $other->label, $other->isrc, $other->duration);
+
+        if ($this->status === SongStatus::Found || $other->status !== SongStatus::Found) {
+            return $song;
+        }
+
+        $names = ['artist' => $other->artist, 'title' => $other->title];
+
+        return clone($song, [
+            ...array_filter($names, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
+            'genre' => $other->genre,
+            'year' => $other->year,
+            'links' => $other->links,
+            'artwork' => $other->artwork,
+            'artistImages' => $other->artistImages,
+            'status' => $other->status,
+            'confidence' => $other->confidence,
+            'misses' => $other->misses,
+            'lookedUpAt' => $other->lookedUpAt,
+            'nextLookUpAt' => $other->nextLookUpAt,
+        ]);
+    }
+
+    /**
+     * @return list<string> The names of the services that the links and pictures came from.
+     */
+    public function sources(): array
+    {
+        return array_values(array_unique(array_map(
+            static fn(ServiceLink|ArtworkLink|ArtistImage $link): string => $link->source,
+            [...$this->links, ...$this->artwork, ...$this->artistImages],
+        )));
+    }
+
+    #[NoDiscard]
+    public function mergedInto(string $id): self
+    {
+        return clone($this, ['mergedInto' => $id, 'nextLookUpAt' => null]);
+    }
+
+    private function withMissing(?string $album, ?string $label, ?string $isrc, ?float $duration): self
+    {
+        $values = ['album' => $this->album ?? $album, 'label' => $this->label ?? $label, 'isrc' => $this->isrc ?? $isrc];
+
+        return clone($this, [
+            // A person may have emptied one on purpose.
+            ...array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
+            'duration' => $this->duration ?? $duration,
+        ]);
+    }
+
+    /**
+     * @param list<ServiceLink> $links
+     * @param list<ServiceLink> $older
+     *
+     * @return list<ServiceLink>
+     */
+    private function combinedLinks(array $links, array $older): array
+    {
+        foreach ($older as $link) {
+            if (! array_any($links, static fn(ServiceLink $other): bool => $other->service === $link->service)) {
+                $links[] = $link;
+            }
+        }
+
+        return $links;
+    }
+}

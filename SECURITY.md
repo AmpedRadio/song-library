@@ -9,3 +9,10 @@ Use **Report a vulnerability** on this repository's Security tab. Only the maint
 ## Supported versions
 
 Only the newest release gets security fixes.
+
+## Using it safely
+
+- Names come from outside sources. Escape them before you show them on a page.
+- Links and pictures are only kept when they are ordinary web addresses, but escape those too.
+- Only let people you trust call `correct()` and `merge()`, because a change shows everywhere the song was played.
+- Every new song leads to requests to online services. If visitors can send in names, limit how many.
