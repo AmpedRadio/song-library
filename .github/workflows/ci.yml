@@ -81,7 +81,7 @@ jobs:
       - run: composer test
 
   databases:
-    name: Tests (MySQL and PostgreSQL)
+    name: Tests (MySQL, MariaDB and PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -92,6 +92,13 @@ jobs:
           MYSQL_DATABASE: songs
         ports: ['3306:3306']
         options: --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest" --health-interval 3s --health-retries 30
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: test
+          MARIADB_DATABASE: songs
+        ports: ['3307:3306']
+        options: --health-cmd "healthcheck.sh --connect" --health-interval 3s --health-retries 30
       postgres:
         image: postgres:18
         env:
@@ -119,3 +126,7 @@ jobs:
       - run: composer install --no-interaction --prefer-dist
 
       - run: vendor/bin/phpunit --testsuite Database --fail-on-skipped
+
+      - run: vendor/bin/phpunit --testsuite Database --filter Mysql --fail-on-skipped
+        env:
+          TEST_MYSQL_DSN: mysql:host=127.0.0.1;port=3307;dbname=songs;charset=utf8mb4

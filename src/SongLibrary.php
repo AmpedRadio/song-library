@@ -18,11 +18,16 @@ use AmpedRadio\SongLibrary\Song\SongStatus;
 use AmpedRadio\SongLibrary\Song\UtcTime;
 use AmpedRadio\SongLibrary\Storage\SongPage;
 use AmpedRadio\SongLibrary\Storage\SongStorageInterface;
+use AmpedRadio\TrackMetadata\Lookup\LookupResult;
 use AmpedRadio\TrackMetadata\Lookup\MatchScorer;
 use AmpedRadio\TrackMetadata\Name\IsrcParser;
 use AmpedRadio\TrackMetadata\Name\TrackNameParser;
+use AmpedRadio\TrackMetadata\TrackProfile;
 use DateTimeImmutable;
 use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use Throwable;
 
 /**
  * Remembers songs, so that each one is only looked up once.
@@ -43,15 +48,22 @@ final readonly class SongLibrary
 
     private const int LONGEST_PROBLEM_WAIT = 86_400;
 
+    /** Every word takes time, and visitors can type a lot of them. */
+    private const int MOST_WORDS = 8;
+
     /** Two songs are only joined without a person's help when the services are this sure. */
     private const float SURE = 0.95;
 
+    /**
+     * @param LoggerInterface $logger Hears about lookups that failed, such as when a service is down.
+     */
     public function __construct(
         private SongStorageInterface $storage,
         private SongFinderInterface $finder,
         private LibraryConfig $config = new LibraryConfig(),
         private ClockInterface $clock = new SystemClock(),
         private MatchScorer $scorer = new MatchScorer(),
+        private LoggerInterface $logger = new NullLogger(),
     ) {}
 
     /**
@@ -86,8 +98,10 @@ final readonly class SongLibrary
             $this->storage->save($song);
             $this->storage->addKey($nameKey, $song->id);
 
-            if ($song->isrc !== null) {
-                $this->storage->addKey(SongKey::forIsrc($song->isrc), $song->id);
+            $isrc = $song->isrcToLookUp();
+
+            if ($isrc !== null) {
+                $this->storage->addKey(SongKey::forIsrc($isrc), $song->id);
             }
 
             return $song;
@@ -113,11 +127,11 @@ final readonly class SongLibrary
     /**
      * The newest songs first.
      *
-     * @param string $text Words that must be in the artist or title.
+     * @param string $text Words that must be in the artist or title. Only the first eight are used.
      * @param int $limit From 1 to 500.
      * @param string|null $olderThan The `next` of the page before.
      *
-     * @throws InvalidArgumentException when the limit is out of range
+     * @throws InvalidArgumentException when the limit is out of range, or `olderThan` cannot be an ID
      * @throws StorageException
      */
     public function search(string $text = '', ?SongStatus $status = null, int $limit = 50, ?string $olderThan = null): SongPage
@@ -126,7 +140,12 @@ final readonly class SongLibrary
             throw new InvalidArgumentException('The limit must be from 1 to 500.');
         }
 
-        $songs = $this->storage->search(PlainText::from(CleanText::from($text) ?? ''), $status, $limit + 1, $olderThan);
+        if ($olderThan !== null && (! mb_check_encoding($olderThan, 'UTF-8') || str_contains($olderThan, "\0"))) {
+            throw new InvalidArgumentException('`olderThan` must be the ID of a song.');
+        }
+
+        $words = array_slice(array_unique(explode(' ', PlainText::from(CleanText::from($text) ?? ''))), 0, self::MOST_WORDS);
+        $songs = $this->storage->search(implode(' ', $words), $status, $limit + 1, $olderThan);
         $page = array_slice($songs, 0, $limit);
 
         return new SongPage($page, count($songs) > $limit ? array_last($page)?->id : null);
@@ -136,7 +155,7 @@ final readonly class SongLibrary
      * Looks up songs that are new, were not found before, or were found a while ago.
      *
      * This uses the network, and can take several seconds for each song. Run it in the background. Several
-     * processes can do this at the same time.
+     * processes can do this at the same time. A lookup that fails is logged, and that song is tried again later.
      *
      * @param int $limit The most songs to look up now.
      *
@@ -181,7 +200,7 @@ final readonly class SongLibrary
      *
      * Null leaves a value as it is, and empty text removes an album, label or ISRC. Correcting the artist confirms the
      * title, and the other way around. When that makes it another song, what was found is removed, and it is looked up
-     * again. When the library already has that song, the two become one.
+     * again. Another ISRC only leads to a new lookup. When the library already has that song, the two become one.
      *
      * @return Song The song as it is now. Its ID can be another one.
      *
@@ -226,12 +245,12 @@ final readonly class SongLibrary
 
             if (SongKey::forSong($corrected) !== SongKey::forSong($song)) {
                 $corrected = $corrected->startedOver($this->now());
-                $this->forgetFoundKeys($song);
+            } elseif ($corrected->isrc !== null && $corrected->isrc !== $song->isrc) {
+                // It can lead to a better match.
+                $corrected = $corrected->dueAt($this->now());
             }
 
-            if (array_key_exists('isrc', $values) && $song->isrc !== null) {
-                $this->storage->removeKey(SongKey::forIsrc($song->isrc), $song->id);
-            }
+            $this->forgetFoundKeys($song, $corrected);
 
             $this->storage->save($corrected);
             // When it was joined with a song that was corrected before, the newest correction wins.
@@ -323,7 +342,7 @@ final readonly class SongLibrary
     private function complete(Song $claimed): Song
     {
         // This can take a while, so nothing is locked here.
-        $result = $this->finder->find($claimed);
+        $result = $this->result($claimed);
 
         return $this->storage->lock(function () use ($claimed, $result): Song {
             $song = $this->get($claimed->id);
@@ -336,9 +355,15 @@ final readonly class SongLibrary
             $now = $this->now();
 
             if ($result->confidence > 0.0) {
-                $retryAt = $this->afterProblem($song, $now);
-                $song = $song->found($result, $now);
-                $song = $song->dueAt($result->problems === [] ? $this->refreshAt($song, $now) : $retryAt);
+                $found = $song->found($result, $now);
+                $found = $found->dueAt($result->problems === [] ? $this->refreshAt($found, $now) : $this->afterProblem($song, $now));
+
+                // The match before this one was wrong.
+                if (SongKey::forSong($found) !== SongKey::forSong($song)) {
+                    $this->forgetFoundKeys($song, $found);
+                }
+
+                $song = $found;
                 $this->storage->save($song);
 
                 return $result->confidence >= self::SURE ? $this->joinedWithSame($song, evenIfCorrected: false) : $song;
@@ -353,6 +378,27 @@ final readonly class SongLibrary
 
             return $song;
         });
+    }
+
+    /**
+     * One lookup that goes wrong should not stop the others.
+     */
+    private function result(Song $song): LookupResult
+    {
+        try {
+            $result = $this->finder->find($song);
+        } catch (Throwable $exception) {
+            $this->logger->error('The lookup of song {song} failed.', ['song' => $song->id, 'exception' => $exception]);
+            $nothing = new TrackProfile(artist: null, title: null, album: null, displayArtist: null, displayTitle: null);
+
+            return new LookupResult(track: $nothing, original: $nothing, country: '', problems: ['finder' => 'The lookup failed.']);
+        }
+
+        foreach ($result->problems as $source => $problem) {
+            $this->logger->warning('{source} could not answer about song {song}: {problem}', ['source' => $source, 'song' => $song->id, 'problem' => $problem]);
+        }
+
+        return $result;
     }
 
     /**
@@ -389,16 +435,16 @@ final readonly class SongLibrary
     /**
      * After a wrong match, the names and ISRC that were found belong to another song.
      */
-    private function forgetFoundKeys(Song $song): void
+    private function forgetFoundKeys(Song $before, Song $now): void
     {
-        $foundKey = SongKey::forSong($song);
+        $oldKey = SongKey::forSong($before);
 
-        if ($foundKey !== SongKey::forNames($song->originalArtist, $song->originalTitle)) {
-            $this->storage->removeKey($foundKey, $song->id);
+        if (! in_array($oldKey, [SongKey::forSong($now), SongKey::forNames($now->originalArtist, $now->originalTitle)], true)) {
+            $this->storage->removeKey($oldKey, $before->id);
         }
 
-        if ($song->isrc !== null && ! $song->isCorrected('isrc')) {
-            $this->storage->removeKey(SongKey::forIsrc($song->isrc), $song->id);
+        foreach (array_diff(array_filter([$before->isrc, $before->reportedIsrc], is_string(...)), [$now->isrc, $now->isrcToLookUp()]) as $isrc) {
+            $this->storage->removeKey(SongKey::forIsrc($isrc), $before->id);
         }
     }
 
@@ -427,7 +473,7 @@ final readonly class SongLibrary
      */
     private function refreshAt(Song $song, DateTimeImmutable $now): DateTimeImmutable
     {
-        $days = array_intersect_key($this->config->refreshAfterDaysBySource, array_flip($song->sources()));
+        $days = array_intersect_key($this->config->refreshAfterDaysBySource, array_flip(array_map(strtolower(...), $song->sources())));
 
         return $this->inDays($now, min([$this->config->refreshAfterDays, ...array_values($days)]));
     }
@@ -438,13 +484,11 @@ final readonly class SongLibrary
     }
 
     /**
-     * Waits twice as long as the last time, so that a service that stays down is not asked all day.
+     * An hour at first, and then twice as long every time, so that a service that stays down is not asked all day.
      */
     private function afterProblem(Song $song, DateTimeImmutable $now): DateTimeImmutable
     {
-        $lastWait = $song->lookedUpAt === null ? 0.0 : UtcTime::between($song->lookedUpAt, $now);
-
-        return UtcTime::add($now, min(self::LONGEST_PROBLEM_WAIT, max(self::SHORTEST_PROBLEM_WAIT, $lastWait * 2)));
+        return UtcTime::add($now, min(self::LONGEST_PROBLEM_WAIT, self::SHORTEST_PROBLEM_WAIT * 2 ** min($song->failures, 10)));
     }
 
     private function inDays(DateTimeImmutable $now, int $days): DateTimeImmutable
@@ -454,7 +498,7 @@ final readonly class SongLibrary
 
     private function get(string $id): Song
     {
-        return $this->find($id) ?? throw new SongNotFoundException("There is no song with ID {$id}.");
+        return $this->find($id) ?? throw new SongNotFoundException('There is no song with this ID.');
     }
 
     private function now(): DateTimeImmutable

@@ -32,6 +32,8 @@ final readonly class Song
      * @param DateTimeImmutable|null $nextLookUpAt Null when the song is not looked up any more.
      * @param list<string> $correctedFields What a person has set, such as "title". A lookup never changes these.
      * @param string|null $mergedInto The ID of the song that this one turned out to be.
+     * @param string|null $reportedAlbum As a station or file gave it. Only what was reported or corrected is used for lookups, so that a wrong match cannot confirm itself.
+     * @param int $failures How many times in a row a service could not answer.
      */
     public function __construct(
         public string $id,
@@ -56,6 +58,10 @@ final readonly class Song
         public ?DateTimeImmutable $nextLookUpAt = null,
         public array $correctedFields = [],
         public ?string $mergedInto = null,
+        public ?string $reportedAlbum = null,
+        public ?string $reportedLabel = null,
+        public ?string $reportedIsrc = null,
+        public int $failures = 0,
     ) {}
 
     /**
@@ -74,6 +80,21 @@ final readonly class Song
         return $this->isCorrected('title') ? $this->title : $this->originalTitle;
     }
 
+    public function albumToLookUp(): ?string
+    {
+        return $this->isCorrected('album') ? $this->album : $this->reportedAlbum;
+    }
+
+    public function labelToLookUp(): ?string
+    {
+        return $this->isCorrected('label') ? $this->label : $this->reportedLabel;
+    }
+
+    public function isrcToLookUp(): ?string
+    {
+        return $this->isCorrected('isrc') ? $this->isrc : $this->reportedIsrc;
+    }
+
     public function isCorrected(string $field): bool
     {
         return in_array($field, $this->correctedFields, strict: true);
@@ -85,9 +106,9 @@ final readonly class Song
     public function hasDetailsFrom(SongReport $report): bool
     {
         $details = ['album' => $report->album, 'label' => $report->label, 'isrc' => $report->isrc, 'duration' => $report->duration];
-        $known = ['album' => $this->album, 'label' => $this->label, 'isrc' => $this->isrc, 'duration' => $this->duration];
+        $known = ['album' => $this->reportedAlbum, 'label' => $this->reportedLabel, 'isrc' => $this->reportedIsrc, 'duration' => $this->duration];
 
-        return array_all($details, fn(string|float|null $value, string $field): bool => $value === null || $known[$field] !== null || $this->isCorrected($field));
+        return array_all($details, static fn(string|float|null $value, string $field): bool => $value === null || $known[$field] !== null);
     }
 
     /**
@@ -96,7 +117,11 @@ final readonly class Song
     #[NoDiscard]
     public function withDetailsFrom(SongReport $report): self
     {
-        return $this->withMissing($report->album, $report->label, $report->isrc, $report->duration);
+        return clone($this->withMissing($report->album, $report->label, $report->isrc, $report->duration), [
+            'reportedAlbum' => $this->reportedAlbum ?? $report->album,
+            'reportedLabel' => $this->reportedLabel ?? $report->label,
+            'reportedIsrc' => $this->reportedIsrc ?? $report->isrc,
+        ]);
     }
 
     #[NoDiscard]
@@ -113,25 +138,31 @@ final readonly class Song
     {
         $track = $result->track;
         $isComplete = $result->problems === [];
+        $artist = CleanText::from($track->displayArtist) ?? $this->artist;
+        $title = CleanText::from($track->displayTitle) ?? $this->title;
+        // What was found before is of no use when it was about another song.
+        $isSame = SongKey::forNames($artist, $title) === SongKey::forNames($this->artist, $this->title);
+        $known = $this->status === SongStatus::Found && ! $isSame ? $this->withoutFindings() : $this;
         $values = [
-            'artist' => CleanText::from($track->displayArtist) ?? $this->artist,
-            'title' => CleanText::from($track->displayTitle) ?? $this->title,
-            'album' => CleanText::from($track->album) ?? $this->album,
-            'label' => CleanText::from($track->label) ?? $this->label,
-            'isrc' => $track->isrc ?? $this->isrc,
+            'artist' => $artist,
+            'title' => $title,
+            'album' => CleanText::from($track->album) ?? $known->album,
+            'label' => CleanText::from($track->label) ?? $known->label,
+            'isrc' => $track->isrc ?? $known->isrc,
         ];
 
         return clone($this, [
             ...array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
-            'genre' => CleanText::from($track->genre) ?? $this->genre,
-            'year' => $track->year ?? $this->year,
+            'genre' => CleanText::from($track->genre) ?? $known->genre,
+            'year' => $track->year ?? $known->year,
             // A service that could not be reached may have supplied some of these the last time.
-            'links' => $isComplete ? $result->links : $this->combinedLinks($result->links, $this->links),
-            'artwork' => $isComplete || $result->artwork !== [] ? $result->artwork : $this->artwork,
-            'artistImages' => $isComplete || $result->artistImages !== [] ? $result->artistImages : $this->artistImages,
+            'links' => $isComplete ? $result->links : $this->combinedLinks($result->links, $known->links),
+            'artwork' => $isComplete || $result->artwork !== [] ? $result->artwork : $known->artwork,
+            'artistImages' => $isComplete || $result->artistImages !== [] ? $result->artistImages : $known->artistImages,
             'status' => SongStatus::Found,
             'confidence' => $result->confidence,
             'misses' => 0,
+            'failures' => $isComplete ? 0 : $this->failures + 1,
             'lookedUpAt' => $at,
         ]);
     }
@@ -145,6 +176,7 @@ final readonly class Song
         return clone($this, [
             'status' => $this->status === SongStatus::Found ? SongStatus::Found : SongStatus::NotFound,
             'misses' => $this->misses + 1,
+            'failures' => 0,
             'lookedUpAt' => $at,
             'nextLookUpAt' => $next,
         ]);
@@ -156,7 +188,7 @@ final readonly class Song
     #[NoDiscard]
     public function notAnswered(DateTimeImmutable $at, DateTimeImmutable $next): self
     {
-        return clone($this, ['lookedUpAt' => $at, 'nextLookUpAt' => $next]);
+        return clone($this, ['failures' => $this->failures + 1, 'lookedUpAt' => $at, 'nextLookUpAt' => $next]);
     }
 
     /**
@@ -177,18 +209,13 @@ final readonly class Song
     #[NoDiscard]
     public function startedOver(DateTimeImmutable $next): self
     {
-        $values = ['album' => null, 'label' => null, 'isrc' => null];
+        $song = clone($this, ['reportedAlbum' => null, 'reportedLabel' => null, 'reportedIsrc' => null]);
 
-        return clone($this, [
-            ...array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
-            'genre' => null,
-            'year' => null,
-            'links' => [],
-            'artwork' => [],
-            'artistImages' => [],
+        return clone($song->withoutFindings(), [
             'status' => SongStatus::New,
             'confidence' => 0.0,
             'misses' => 0,
+            'failures' => 0,
             'lookedUpAt' => null,
             'nextLookUpAt' => $next,
         ]);
@@ -204,6 +231,11 @@ final readonly class Song
         $song = $this
             ->correctedWith(array_filter($corrected, fn(string $field): bool => $other->isCorrected($field) && ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY))
             ->withMissing($other->album, $other->label, $other->isrc, $other->duration);
+        $song = clone($song, [
+            'reportedAlbum' => $this->reportedAlbum ?? $other->reportedAlbum,
+            'reportedLabel' => $this->reportedLabel ?? $other->reportedLabel,
+            'reportedIsrc' => $this->reportedIsrc ?? $other->reportedIsrc,
+        ]);
 
         if ($this->status === SongStatus::Found || $other->status !== SongStatus::Found) {
             return $song;
@@ -221,6 +253,7 @@ final readonly class Song
             'status' => $other->status,
             'confidence' => $other->confidence,
             'misses' => $other->misses,
+            'failures' => $other->failures,
             'lookedUpAt' => $other->lookedUpAt,
             'nextLookUpAt' => $other->nextLookUpAt,
         ]);
@@ -241,6 +274,23 @@ final readonly class Song
     public function mergedInto(string $id): self
     {
         return clone($this, ['mergedInto' => $id, 'nextLookUpAt' => null]);
+    }
+
+    /**
+     * Only what was reported or corrected, apart from the names.
+     */
+    private function withoutFindings(): self
+    {
+        return clone($this, [
+            'album' => $this->albumToLookUp(),
+            'label' => $this->labelToLookUp(),
+            'isrc' => $this->isrcToLookUp(),
+            'genre' => null,
+            'year' => null,
+            'links' => [],
+            'artwork' => [],
+            'artistImages' => [],
+        ]);
     }
 
     private function withMissing(?string $album, ?string $label, ?string $isrc, ?float $duration): self

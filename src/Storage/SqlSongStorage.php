@@ -29,17 +29,23 @@ use Throwable;
  *
  * Times are stored in UTC. MySQL connections must use the "utf8mb4" character set.
  */
-final readonly class SqlSongStorage implements SongStorageInterface
+final class SqlSongStorage implements SongStorageInterface
 {
     private const array COLUMNS = [
         'id', 'artist', 'title', 'original_artist', 'original_title', 'created_at', 'status', 'album', 'label', 'isrc', 'genre',
         'release_year', 'duration_ms', 'links', 'artwork', 'artist_images', 'confidence', 'misses', 'looked_up_at', 'next_look_up_at',
-        'corrected_fields', 'merged_into', 'search_text',
+        'corrected_fields', 'merged_into', 'search_text', 'reported_album', 'reported_label', 'reported_isrc', 'failures',
     ];
 
     private const string TIME_FORMAT = 'Y-m-d H:i:s.v';
 
-    private string $driver;
+    private readonly string $driver;
+
+    /** How many locks are inside each other. */
+    private int $depth = 0;
+
+    /** MySQL shows a transaction the rows as they were when it began, unless they are read for a change. */
+    private bool $mayReadOldRows = false;
 
     /**
      * @param string $prefix What the names of the tables start with.
@@ -47,8 +53,8 @@ final readonly class SqlSongStorage implements SongStorageInterface
      * @throws InvalidArgumentException when the database is not supported, or the prefix is not a plain word
      */
     public function __construct(
-        private PDO $pdo,
-        private string $prefix = 'library_',
+        private readonly PDO $pdo,
+        private readonly string $prefix = 'library_',
     ) {
         $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
 
@@ -58,6 +64,10 @@ final readonly class SqlSongStorage implements SongStorageInterface
 
         if ($pdo->getAttribute(PDO::ATTR_ERRMODE) !== PDO::ERRMODE_EXCEPTION) {
             throw new InvalidArgumentException('Set PDO::ATTR_ERRMODE to PDO::ERRMODE_EXCEPTION, or errors would go unnoticed.');
+        }
+
+        if ($pdo->getAttribute(PDO::ATTR_ORACLE_NULLS) !== PDO::NULL_NATURAL) {
+            throw new InvalidArgumentException('Leave PDO::ATTR_ORACLE_NULLS at PDO::NULL_NATURAL, or empty text and missing values would be mixed up.');
         }
 
         // It becomes part of the SQL.
@@ -104,7 +114,11 @@ final readonly class SqlSongStorage implements SongStorageInterface
                     next_look_up_at {$time} NULL,
                     corrected_fields VARCHAR(100) NOT NULL,
                     merged_into VARCHAR(36) NULL,
-                    search_text TEXT NOT NULL
+                    search_text TEXT NOT NULL,
+                    reported_album VARCHAR(500) NULL,
+                    reported_label VARCHAR(500) NULL,
+                    reported_isrc VARCHAR(12) NULL,
+                    failures INTEGER NOT NULL
                 ){$options}
                 SQL,
             "CREATE INDEX {$this->prefix}songs_due ON {$this->prefix}songs (next_look_up_at, id)",
@@ -130,27 +144,36 @@ final readonly class SqlSongStorage implements SongStorageInterface
     {
         // Your app may have started a transaction already. The work is then kept or undone together with yours.
         $isOwn = ! $this->pdo->inTransaction();
+        // MySQL forgets the first savepoint when another gets the same name.
+        $savepoint = 'song_library_' . ++$this->depth;
+        $mayReadOldRows = $this->mayReadOldRows;
 
         try {
             if ($isOwn) {
                 $this->pdo->beginTransaction();
+            } else {
+                $this->pdo->exec("SAVEPOINT {$savepoint}");
             }
 
             // Writing the row makes others wait for it until the transaction ends, in all of these databases.
             $this->upsert('locks', 'name', ['name' => 'library', 'locked_at' => gmdate('Y-m-d H:i:s')]);
+            $this->mayReadOldRows = $mayReadOldRows || (! $isOwn && $this->driver === 'mysql');
             $result = $work();
 
             if ($isOwn) {
                 $this->pdo->commit();
+            } else {
+                $this->pdo->exec("RELEASE SAVEPOINT {$savepoint}");
             }
 
             return $result;
         } catch (Throwable $exception) {
-            if ($isOwn && $this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
-            }
+            $this->undo($isOwn, $savepoint);
 
             throw $exception instanceof PDOException ? $this->failure($exception) : $exception;
+        } finally {
+            $this->mayReadOldRows = $mayReadOldRows;
+            $this->depth--;
         }
     }
 
@@ -181,12 +204,21 @@ final readonly class SqlSongStorage implements SongStorageInterface
             implode(',', $song->correctedFields),
             $song->mergedInto,
             PlainText::from("{$song->artist} {$song->title}"),
+            $song->reportedAlbum,
+            $song->reportedLabel,
+            $song->reportedIsrc,
+            $song->failures,
         ]));
     }
 
     #[Override]
     public function find(string $id): ?Song
     {
+        // It can come from a visitor, and some databases refuse such text.
+        if (! mb_check_encoding($id, 'UTF-8') || str_contains($id, "\0")) {
+            return null;
+        }
+
         return array_first($this->select('id = ?', [$id], 'id', limit: 1));
     }
 
@@ -208,7 +240,7 @@ final readonly class SqlSongStorage implements SongStorageInterface
     #[Override]
     public function moveKeys(string $fromSongId, string $toSongId): void
     {
-        $keys = $this->run("SELECT song_key FROM {$this->prefix}keys WHERE song_id = ?", [$fromSongId])->fetchAll(PDO::FETCH_COLUMN);
+        $keys = $this->run("SELECT song_key FROM {$this->prefix}keys WHERE song_id = ?{$this->forChange()}", [$fromSongId])->fetchAll(PDO::FETCH_COLUMN);
 
         foreach (array_filter($keys, is_string(...)) as $key) {
             $this->addKey($key, $toSongId);
@@ -220,7 +252,7 @@ final readonly class SqlSongStorage implements SongStorageInterface
     #[Override]
     public function findByKey(string $key): array
     {
-        return $this->select("id IN (SELECT song_id FROM {$this->prefix}keys WHERE song_key = ?)", [$key], 'id');
+        return $this->select("id IN (SELECT song_id FROM {$this->prefix}keys WHERE song_key = ?{$this->forChange()})", [$key], 'id');
     }
 
     #[Override]
@@ -253,6 +285,19 @@ final readonly class SqlSongStorage implements SongStorageInterface
         return $this->select(implode(' AND ', $where), $values, 'id DESC', $limit);
     }
 
+    private function undo(bool $isOwn, string $savepoint): void
+    {
+        try {
+            if ($isOwn && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            } elseif (! $isOwn) {
+                $this->pdo->exec("ROLLBACK TO SAVEPOINT {$savepoint}");
+            }
+        } catch (PDOException) {
+            // The database already undid everything, such as after a deadlock. The first error says more.
+        }
+    }
+
     /**
      * @param array<string, int|string|null> $row Values by column.
      */
@@ -279,9 +324,13 @@ final readonly class SqlSongStorage implements SongStorageInterface
      */
     private function select(string $where, array $values, string $order, ?int $limit = null): array
     {
-        $columns = implode(', ', self::COLUMNS);
+        // PostgreSQL writes times the way the connection is set to, such as "27/12/2026".
+        $columns = implode(', ', array_map(
+            fn(string $column): string => $this->driver === 'pgsql' && str_ends_with($column, '_at') ? "to_char({$column}, 'YYYY-MM-DD HH24:MI:SS.MS')" : $column,
+            self::COLUMNS,
+        ));
         $statement = $this->run(
-            "SELECT {$columns} FROM {$this->prefix}songs WHERE {$where} ORDER BY {$order}" . ($limit === null ? '' : " LIMIT {$limit}"),
+            "SELECT {$columns} FROM {$this->prefix}songs WHERE {$where} ORDER BY {$order}" . ($limit === null ? '' : " LIMIT {$limit}") . $this->forChange(),
             $values,
         );
         $songs = [];
@@ -306,6 +355,11 @@ final readonly class SqlSongStorage implements SongStorageInterface
         } catch (PDOException $exception) {
             throw $this->failure($exception);
         }
+    }
+
+    private function forChange(): string
+    {
+        return $this->mayReadOldRows ? ' FOR UPDATE' : '';
     }
 
     private function failure(PDOException $exception): StorageException
@@ -348,6 +402,10 @@ final readonly class SqlSongStorage implements SongStorageInterface
             nextLookUpAt: $time('next_look_up_at'),
             correctedFields: $read('corrected_fields') === '' ? [] : explode(',', $read('corrected_fields')),
             mergedInto: $row['merged_into'],
+            reportedAlbum: $row['reported_album'],
+            reportedLabel: $row['reported_label'],
+            reportedIsrc: $row['reported_isrc'],
+            failures: (int) $read('failures'),
         );
     }
 

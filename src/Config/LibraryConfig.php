@@ -13,10 +13,13 @@ final readonly class LibraryConfig
 {
     private const int LONGEST_WAIT = 3_650;
 
+    /** @var array<string, int> By the name of the service, in lowercase. */
+    public array $refreshAfterDaysBySource;
+
     /**
      * @param float $lengthTolerance How many seconds two reported lengths may differ for the same song. A larger difference is another version.
      * @param int $refreshAfterDays When a song that was found is looked up again, because links and pictures can change.
-     * @param array<string, int> $refreshAfterDaysBySource Shorter times for services that do not allow keeping their data that long, such as `['itunes' => 1]`. The shortest one that applies to a song is used.
+     * @param array<string, int> $refreshAfterDaysBySource Shorter times for services that do not allow keeping their data that long, such as `['itunes' => 1]`. Case makes no difference in their names. The shortest one that applies to a song is used.
      * @param int $retryAfterDays When a song that was not found is tried again. The wait gets four times as long after every try.
      * @param int $longestRetryDays The longest of those waits.
      *
@@ -25,7 +28,7 @@ final readonly class LibraryConfig
     public function __construct(
         public float $lengthTolerance = 45.0,
         public int $refreshAfterDays = 30,
-        public array $refreshAfterDaysBySource = [],
+        array $refreshAfterDaysBySource = [],
         public int $retryAfterDays = 1,
         public int $longestRetryDays = 90,
     ) {
@@ -41,5 +44,7 @@ final readonly class LibraryConfig
         if ($problem !== null) {
             throw new InvalidArgumentException("{$problem}.");
         }
+
+        $this->refreshAfterDaysBySource = array_change_key_case($refreshAfterDaysBySource);
     }
 }

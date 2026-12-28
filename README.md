@@ -82,6 +82,10 @@ $library = new SongLibrary($storage, $finder, new LibraryConfig(
 ));
 ```
 
+`refreshAfterDaysBySource` takes the names `itunes`, `musicbrainz`, `cover-art-archive` and `theaudiodb`, or the name of your own source.
+
+Pass a PSR-3 `logger` to `SongLibrary` to hear when a service could not answer, such as because of a wrong key.
+
 If your `TrackProfiler` has a cache, keep its `cacheTtl` shorter than these times, or a refresh gets the old answer.
 
 ### Correcting songs
@@ -95,9 +99,13 @@ $song = $library->correct($id, artist: 'Santana', title: 'Smooth');
 $library->merge($duplicateId, $id);
 ```
 
-A lookup never changes what a person corrected. With another artist or title, the song is looked up again. The first reported names stay in `originalArtist` and `originalTitle`.
+A lookup never changes what a person corrected. With another artist, title or ISRC, the song is looked up again. The first reported names stay in `originalArtist` and `originalTitle`.
 
 `correct()` and `merge()` return the song that stays, which can have another ID.
+
+### Transactions
+
+When your app has a transaction open, the library's work is kept or undone together with it. MariaDB may then throw a `StorageException` when another process saved something in between. Start your transaction again.
 
 ### Your own storage or lookup
 
@@ -110,7 +118,7 @@ composer install
 composer check
 ```
 
-The MySQL and PostgreSQL tests are skipped unless you set `TEST_MYSQL_DSN` and `TEST_PGSQL_DSN`, and the `USER` and `PASSWORD` for each.
+The MySQL, MariaDB and PostgreSQL tests are skipped unless you set `TEST_MYSQL_DSN` and `TEST_PGSQL_DSN`, and the `USER` and `PASSWORD` for each.
 
 ## Security
 

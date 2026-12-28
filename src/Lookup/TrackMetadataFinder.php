@@ -27,11 +27,10 @@ final readonly class TrackMetadataFinder implements SongFinderInterface
             $track = $this->profiler->fromText(
                 artist: $song->artistToLookUp(),
                 title: $song->titleToLookUp(),
-                album: $song->album,
+                album: $song->albumToLookUp(),
                 duration: $song->duration,
-                year: $song->year,
-                label: $song->label,
-                isrc: $song->isrc,
+                label: $song->labelToLookUp(),
+                isrc: $song->isrcToLookUp(),
             );
         } catch (InvalidArgumentException) {
             // Nothing is left of the artist or title after cleaning, so there is nothing to look for.
