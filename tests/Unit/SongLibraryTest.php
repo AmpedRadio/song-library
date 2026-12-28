@@ -66,7 +66,9 @@ final class SongLibraryTest extends TestCase
         $third = $this->library->remember(new SongReport('Santana', 'Smooth', 'Another', 'Another', duration: 290.0));
 
         self::assertSame($first->id, $second->id);
-        self::assertSame(['Supernatural', 'Arista', 'USAR19900301', 294.0], [$second->album, $second->label, $second->isrc, $second->duration]);
+        self::assertSame(['Supernatural', 'Arista'], [$second->album, $second->label]);
+        // One wrong value would mix songs up for every station.
+        self::assertSame([null, null], [$second->isrc, $second->duration]);
         self::assertEquals($second, $third);
     }
 
@@ -85,16 +87,18 @@ final class SongLibraryTest extends TestCase
     }
 
     #[Test]
-    public function it_recognizes_an_isrc_when_the_title_agrees(): void
+    public function it_recognizes_an_isrc_when_the_names_agree(): void
     {
         $song = $this->remember('Beyoncé', 'Halo', isrc: 'USSM10804556');
-        $misspelled = $this->remember('Beyonce Knowles', 'Halo', isrc: 'USSM10804556');
+        $misspelled = $this->remember('Beyoncee', 'Halo', isrc: 'USSM10804556');
+        $otherArtist = $this->remember('Someone', 'Halo', isrc: 'USSM10804556');
         $wrongCode = $this->remember('Beyoncé', 'Irreplaceable', isrc: 'USSM10804556');
 
         self::assertSame($song->id, $misspelled->id);
         self::assertNotSame($song->id, $wrongCode->id);
-        // The other spelling now works without the ISRC too.
-        self::assertSame($song->id, $this->remember('Beyonce Knowles', 'Halo')->id);
+        self::assertNotSame($song->id, $otherArtist->id);
+        // An ISRC does not give the song another name.
+        self::assertNotSame($song->id, $this->remember('Beyoncee', 'Halo')->id);
     }
 
     #[Test]

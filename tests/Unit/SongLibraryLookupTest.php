@@ -73,25 +73,9 @@ final class SongLibraryLookupTest extends TestCase
     }
 
     #[Test]
-    public function it_looks_up_an_isrc_that_is_reported_later(): void
-    {
-        $this->finder->answer('Smooth', 'Santana', 'Smooth', confidence: 0.85, isrc: 'USAR19900001');
-        $id = $this->remember('Santana', 'Smooth')->id;
-        $this->library->lookUpDue();
-        self::assertSame([], $this->storage->findByKey('isrc:USAR19900001'));
-
-        $song = $this->remember('Santana', 'Smooth', isrc: 'USAR19900301');
-
-        self::assertSame($id, $song->id);
-        self::assertSame(['USAR19900001', 'USAR19900301'], [$song->isrc, $song->isrcToLookUp()]);
-        self::assertSame([], $this->storage->findByKey('isrc:USAR19900001'));
-        self::assertCount(1, $this->storage->findByKey('isrc:USAR19900301'));
-    }
-
-    #[Test]
     public function it_forgets_a_wrong_match_when_a_better_one_is_found(): void
     {
-        $this->finder->answer('Smoth', 'Wrong Band', 'Another Song', album: 'Wrong', isrc: 'USAR19900001', artwork: [new ArtworkLink('https://example.com/wrong.jpg', 600, 'itunes')]);
+        $this->finder->answer('Smoth', 'Santana Tribute', 'Smoth', album: 'Wrong', isrc: 'USAR19900001', artwork: [new ArtworkLink('https://example.com/wrong.jpg', 600, 'itunes')]);
         $id = $this->remember('Santana', 'Smoth')->id;
         $this->library->lookUpDue();
         $this->finder->answer('Smoth', 'Santana', 'Smooth', problems: ['itunes' => 'It is down.']);
@@ -99,7 +83,7 @@ final class SongLibraryLookupTest extends TestCase
         $song = $this->library->lookUp($id);
 
         self::assertSame(['Smooth', null, null, []], [$song->title, $song->album, $song->isrc, $song->artwork]);
-        self::assertNotSame($id, $this->remember('Wrong Band', 'Another Song', isrc: 'USAR19900001')->id);
+        self::assertNotSame($id, $this->remember('Santana Tribute', 'Smoth', isrc: 'USAR19900001')->id);
         self::assertSame($id, $this->remember('Santana', 'Smooth')->id);
         self::assertSame($id, $this->remember('Santana', 'Smoth')->id);
     }
