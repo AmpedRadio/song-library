@@ -79,3 +79,43 @@ jobs:
           COMPOSER_NO_SECURITY_BLOCKING: 1
 
       - run: composer test
+
+  databases:
+    name: Tests (MySQL and PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: songs
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest" --health-interval 3s --health-retries 30
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: songs
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 3s --health-retries 30
+    env:
+      TEST_MYSQL_DSN: mysql:host=127.0.0.1;dbname=songs;charset=utf8mb4
+      TEST_MYSQL_USER: root
+      TEST_MYSQL_PASSWORD: test
+      TEST_PGSQL_DSN: pgsql:host=127.0.0.1;dbname=songs
+      TEST_PGSQL_USER: postgres
+      TEST_PGSQL_PASSWORD: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.5'
+          coverage: none
+
+      - run: composer install --no-interaction --prefer-dist
+
+      - run: vendor/bin/phpunit --testsuite Database --fail-on-skipped
