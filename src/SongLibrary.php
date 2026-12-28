@@ -178,6 +178,26 @@ final readonly class SongLibrary
     }
 
     /**
+     * The IDs that lead to the songs with these words, to find what your app saved with them, such as plays.
+     *
+     * Those of songs that were merged into them are included, because your app can have those too.
+     *
+     * @param string $text Words that must be in the artist or title. Only the first eight are used.
+     * @param int $limit From 1 to 500 songs, the newest first.
+     *
+     * @return list<string>
+     *
+     * @throws InvalidArgumentException when the limit is out of range
+     * @throws StorageException
+     */
+    public function searchIds(string $text, int $limit = 500): array
+    {
+        $songs = $this->search($text, limit: $limit)->songs;
+
+        return array_column([...$songs, ...$this->mergedInto($songs)], 'id');
+    }
+
+    /**
      * Looks up songs that are new, were not found before, or were found a while ago.
      *
      * This uses the network, and can take several seconds for each song. Run it in the background. Several
@@ -371,14 +391,24 @@ final readonly class SongLibrary
      */
     private function withMerged(Song $song): array
     {
-        $family = [$song];
+        return [$song, ...$this->mergedInto([$song])];
+    }
 
-        // The list grows while this goes through it.
-        for ($position = 0; $position < count($family); $position++) {
-            array_push($family, ...$this->storage->findMerged($family[$position]->id));
+    /**
+     * @param list<Song> $songs
+     *
+     * @return list<Song> All that were merged into these, also by way of another one.
+     */
+    private function mergedInto(array $songs): array
+    {
+        $merged = [];
+
+        while ($songs !== []) {
+            $songs = $this->storage->findMerged(array_column($songs, 'id'));
+            array_push($merged, ...$songs);
         }
 
-        return $family;
+        return $merged;
     }
 
     /**

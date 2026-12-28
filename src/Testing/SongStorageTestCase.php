@@ -142,14 +142,16 @@ abstract class SongStorageTestCase extends TestCase
     }
 
     #[Test]
-    public function it_finds_the_songs_that_were_merged_into_one(): void
+    public function it_finds_the_songs_that_were_merged_into_others(): void
     {
         foreach (['3' => '1', '2' => '1', '4' => '3'] as $id => $into) {
             $this->storage->save($this->song((string) $id)->mergedInto($into));
         }
 
-        self::assertSame(['2', '3'], $this->ids($this->storage->findMerged('1')));
-        self::assertSame([], $this->storage->findMerged('2'));
+        self::assertSame(['2', '3'], $this->ids($this->storage->findMerged(['1'])));
+        self::assertSame(['2', '3', '4'], $this->ids($this->storage->findMerged(['3', '1'])));
+        self::assertSame([], $this->storage->findMerged(['2']));
+        self::assertSame([], $this->storage->findMerged([]));
     }
 
     #[Test]
