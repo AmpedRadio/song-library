@@ -4,6 +4,10 @@ Notable changes to this project are documented here, following [Keep a Changelog
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+Upgrading is recommended for everyone, because of the security fixes.
+
 ### Upgrading
 
 The table of songs has four new columns. Run these, with your own prefix if you have one:
@@ -72,4 +76,5 @@ The first release. Settings and class names can still change before 1.0.
 - Correct and merge songs by hand. Lookups never change what a person corrected.
 - Keep the songs in SQLite, MySQL, MariaDB or PostgreSQL, or in a storage of your own.
 
+[0.2.0]: https://github.com/AmpedRadio/song-library/releases/tag/v0.2.0
 [0.1.0]: https://github.com/AmpedRadio/song-library/releases/tag/v0.1.0
