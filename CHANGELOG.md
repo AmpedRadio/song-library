@@ -8,6 +8,10 @@ Notable changes to this project are documented here, following [Keep a Changelog
 
 - A docs folder about recognizing, looking up and correcting songs, and about storage.
 
+### Fixed
+
+- When the first report of a song had another song's ISRC, the right one replaces it. The song is looked up once more by its names when nothing was found with the ISRC, or when the match has another one.
+
 ## [0.2.0] - 2026-12-28
 
 Upgrading is recommended for everyone, because of the security fixes.
