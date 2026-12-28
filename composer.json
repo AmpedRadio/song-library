@@ -1,0 +1,58 @@
+{
+    "name": "ampedradio/song-library",
+    "description": "Remembers the songs a radio station or stream plays, so that each one is only looked up once.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["radio", "songs", "song-library", "music-metadata", "artwork", "streaming"],
+    "authors": [
+        {
+            "name": "Bill Condo"
+        }
+    ],
+    "require": {
+        "php": "^8.5",
+        "ext-mbstring": "*",
+        "ext-pdo": "*",
+        "ampedradio/track-metadata": "^0.2.1",
+        "psr/clock": "^1.0",
+        "symfony/polyfill-intl-normalizer": "^1.30"
+    },
+    "suggest": {
+        "phpunit/phpunit": "To check your own storage with SongStorageTestCase"
+    },
+    "autoload": {
+        "psr-4": {
+            "AmpedRadio\\SongLibrary\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "AmpedRadio\\SongLibrary\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "format": "pint",
+        "format:check": "pint --test",
+        "analyse": "phpstan analyse",
+        "test": "phpunit",
+        "check": [
+            "@composer validate --strict",
+            "@format:check",
+            "@analyse",
+            "@test"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require-dev": {
+        "laravel/pint": "^1.33",
+        "phpstan/phpstan": "^2.4",
+        "phpstan/phpstan-deprecation-rules": "^2.0",
+        "phpstan/phpstan-phpunit": "^2.1",
+        "phpstan/phpstan-strict-rules": "^2.1",
+        "phpunit/phpunit": "^13.5"
+    }
+}
