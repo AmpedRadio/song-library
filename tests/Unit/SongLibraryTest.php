@@ -383,7 +383,7 @@ final class SongLibraryTest extends TestCase
     {
         self::assertNull($this->library->find('missing'));
         $this->expectException(SongNotFoundException::class);
-        $this->expectExceptionMessageIs('There is no song with ID missing.');
+        $this->expectExceptionMessageIs('There is no song with this ID.');
 
         $this->library->correct('missing', title: 'Smooth');
     }

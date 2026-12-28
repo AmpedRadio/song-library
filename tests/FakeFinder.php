@@ -6,6 +6,7 @@ namespace AmpedRadio\SongLibrary\Tests;
 
 use AmpedRadio\SongLibrary\Lookup\SongFinderInterface;
 use AmpedRadio\SongLibrary\Song\Song;
+use AmpedRadio\TrackMetadata\Link\ArtistImage;
 use AmpedRadio\TrackMetadata\Link\ArtworkLink;
 use AmpedRadio\TrackMetadata\Link\ServiceLink;
 use AmpedRadio\TrackMetadata\Lookup\LookupResult;
@@ -32,6 +33,7 @@ final class FakeFinder implements SongFinderInterface
      * @param list<ServiceLink> $links
      * @param list<ArtworkLink> $artwork
      * @param array<string, string> $problems
+     * @param list<ArtistImage> $artistImages
      */
     public function answer(
         string $for,
@@ -43,9 +45,10 @@ final class FakeFinder implements SongFinderInterface
         array $links = [],
         array $artwork = [],
         array $problems = [],
+        array $artistImages = [],
     ): void {
         $track = new TrackProfiler()->fromText($artist, $title, album: $album, isrc: $isrc);
-        $this->answers[$for] = new LookupResult($track, $track, 'US', $confidence, $links, $artwork, problems: $problems);
+        $this->answers[$for] = new LookupResult($track, $track, 'US', $confidence, $links, $artwork, problems: $problems, artistImages: $artistImages);
     }
 
     public function fail(string $for): void

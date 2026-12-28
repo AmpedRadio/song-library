@@ -67,6 +67,10 @@ abstract class SongStorageTestCase extends TestCase
             nextLookUpAt: $this->time('13:00:00'),
             correctedFields: ['artist', 'title'],
             mergedInto: 'other',
+            reportedAlbum: 'POST',
+            reportedLabel: 'OLI',
+            reportedIsrc: 'GBAAN9500046',
+            failures: 3,
         );
         $empty = $this->song('empty');
         $this->storage->save($full);
@@ -75,6 +79,8 @@ abstract class SongStorageTestCase extends TestCase
         self::assertEquals($full, $this->storage->find('full'));
         self::assertEquals($empty, $this->storage->find('empty'));
         self::assertNull($this->storage->find('missing'));
+        self::assertNull($this->storage->find("a\xFF"));
+        self::assertNull($this->storage->find("a\0"));
     }
 
     #[Test]

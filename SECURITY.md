@@ -15,4 +15,5 @@ Only the newest release gets security fixes.
 - Names come from outside sources. Escape them before you show them on a page.
 - Links and pictures are only kept when they are ordinary web addresses, but escape those too.
 - Only let people you trust call `correct()` and `merge()`, because a change shows everywhere the song was played.
+- Limit how often visitors can search. A search for words that no song has looks through all of them.
 - Every new song leads to requests to online services. If visitors can send in names, limit how many.

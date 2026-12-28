@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace AmpedRadio\SongLibrary\Tests;
 
+use AmpedRadio\SongLibrary\Exception\InvalidArgumentException;
 use AmpedRadio\SongLibrary\Exception\StorageException;
+use AmpedRadio\SongLibrary\Song\SongReport;
+use AmpedRadio\SongLibrary\SongLibrary;
 use AmpedRadio\SongLibrary\Storage\SongStorageInterface;
 use AmpedRadio\SongLibrary\Storage\SqlSongStorage;
 use AmpedRadio\SongLibrary\Testing\SongStorageTestCase;
 use Override;
 use PDO;
 use PHPUnit\Framework\Attributes\Test;
+use RuntimeException;
 
 /**
  * What has to work in every kind of database.
@@ -53,6 +57,88 @@ abstract class SqlSongStorageTestCase extends SongStorageTestCase
         $this->storage->lock(static fn(): null => null);
         self::assertTrue($this->pdo->inTransaction());
         $this->pdo->rollBack();
+    }
+
+    #[Test]
+    public function it_keeps_nothing_of_failed_work_in_a_transaction_of_the_app(): void
+    {
+        $this->pdo->beginTransaction();
+
+        try {
+            $this->storage->lock(function (): never {
+                new SongLibrary($this->storage, new FakeFinder())->remember(new SongReport('Artist', 'One'));
+                $this->storage->addKey(str_repeat('a', 100), 'one');
+                $this->pdo->exec('SELECT missing FROM missing');
+
+                throw new RuntimeException('It did not fail.');
+            });
+        } catch (StorageException) {
+            $this->storage->addKey('after', 'one');
+            $this->pdo->commit();
+        }
+
+        self::assertSame([], $this->storage->search('', null, 10, null));
+    }
+
+    #[Test]
+    public function it_sees_what_others_saved_after_the_transaction_of_the_app_began(): void
+    {
+        if ($this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+            self::markTestSkipped('SQLite refuses to write then, and does not show old rows.');
+        }
+
+        $other = new PDO(...$this->connection());
+        $otherLibrary = new SongLibrary(new SqlSongStorage($other, 'test_'), new FakeFinder());
+        $other->beginTransaction();
+        $count = $other->prepare('SELECT COUNT(*) FROM test_songs');
+        $count->execute();
+        self::assertSame('0', (string) $count->fetchColumn());
+
+        $library = new SongLibrary($this->storage, new FakeFinder());
+        $song = $library->remember(new SongReport('Artist', 'One'));
+
+        if (str_contains(print_r($this->pdo->getAttribute(PDO::ATTR_SERVER_VERSION), true), 'MariaDB')) {
+            // It asks to start the transaction again.
+            $this->expectException(StorageException::class);
+        }
+
+        self::assertSame($song->id, $otherLibrary->remember(new SongReport('Artist', 'One', album: 'Album'))->id);
+        $other->commit();
+
+        self::assertCount(1, $library->search()->songs);
+        self::assertSame('Album', $library->find($song->id)?->album);
+    }
+
+    #[Test]
+    public function it_refuses_a_connection_that_mixes_up_empty_text_and_missing_values(): void
+    {
+        $this->pdo->setAttribute(PDO::ATTR_ORACLE_NULLS, PDO::NULL_TO_STRING);
+        $this->expectException(InvalidArgumentException::class);
+
+        new SqlSongStorage($this->pdo);
+    }
+
+    /**
+     * The changelog tells people to do this.
+     */
+    #[Test]
+    public function it_reads_songs_of_version_0_1_after_the_upgrade(): void
+    {
+        $song = new SongLibrary($this->storage, new FakeFinder())->remember(new SongReport('Artist', 'One'));
+
+        foreach (['reported_album', 'reported_label', 'reported_isrc', 'failures'] as $column) {
+            $this->pdo->exec("ALTER TABLE test_songs DROP COLUMN {$column}");
+        }
+
+        preg_match_all('/^ALTER TABLE .+;$/m', (string) file_get_contents(__DIR__ . '/../CHANGELOG.md'), $statements);
+        self::assertCount(4, $statements[0]);
+
+        foreach ($statements[0] as $statement) {
+            $this->pdo->exec(str_replace('library_songs', 'test_songs', $statement));
+        }
+
+        self::assertEquals($song, $this->storage->find($song->id));
+        $this->storage->save($song);
     }
 
     #[Test]
