@@ -2,7 +2,7 @@
 
 Notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-28
 
 ### Added
 
@@ -84,5 +84,6 @@ The first release. Settings and class names can still change before 1.0.
 - Correct and merge songs by hand. Lookups never change what a person corrected.
 - Keep the songs in SQLite, MySQL, MariaDB or PostgreSQL, or in a storage of your own.
 
+[0.2.1]: https://github.com/AmpedRadio/song-library/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/AmpedRadio/song-library/releases/tag/v0.2.0
 [0.1.0]: https://github.com/AmpedRadio/song-library/releases/tag/v0.1.0
