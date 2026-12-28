@@ -4,6 +4,10 @@ Notable changes to this project are documented here, following [Keep a Changelog
 
 ## [Unreleased]
 
+### Added
+
+- A docs folder about recognizing, looking up and correcting songs, and about storage.
+
 ## [0.2.0] - 2026-12-28
 
 Upgrading is recommended for everyone, because of the security fixes.
