@@ -2,6 +2,12 @@
 
 Notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The README is shorter, and leaves the details to the pages in `docs`.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added
