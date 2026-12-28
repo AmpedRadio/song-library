@@ -6,7 +6,9 @@ namespace AmpedRadio\SongLibrary\Tests;
 
 use AmpedRadio\SongLibrary\Exception\InvalidArgumentException;
 use AmpedRadio\SongLibrary\Exception\StorageException;
+use AmpedRadio\SongLibrary\Song\Song;
 use AmpedRadio\SongLibrary\Song\SongReport;
+use AmpedRadio\SongLibrary\Song\SongStatus;
 use AmpedRadio\SongLibrary\SongLibrary;
 use AmpedRadio\SongLibrary\Storage\SongStorageInterface;
 use AmpedRadio\SongLibrary\Storage\SqlSongStorage;
@@ -139,6 +141,36 @@ abstract class SqlSongStorageTestCase extends SongStorageTestCase
 
         self::assertEquals($song, $this->storage->find($song->id));
         $this->storage->save($song);
+    }
+
+    #[Test]
+    public function it_goes_on_when_one_result_does_not_fit(): void
+    {
+        $finder = new FakeFinder();
+        $clock = new FakeClock('2026-12-27 12:00:00 UTC');
+        $storage = $this->storage;
+        // Such as a value that is too long for the table.
+        $broken = self::createStub(SongStorageInterface::class);
+        $broken->method('lock')->willReturnCallback($storage->lock(...));
+        $broken->method('find')->willReturnCallback($storage->find(...));
+        $broken->method('due')->willReturnCallback($storage->due(...));
+        $broken->method('findByKey')->willReturnCallback($storage->findByKey(...));
+        $broken->method('save')->willReturnCallback(static function (Song $song) use ($storage): void {
+            $storage->save($song->album === 'Too long' ? clone($song->notFound($song->createdAt, $song->createdAt)) : $song);
+
+            if ($song->album === 'Too long') {
+                throw new StorageException('It does not fit.');
+            }
+        });
+        $library = new SongLibrary($broken, $finder, clock: $clock);
+        $finder->answer('One', 'Artist', 'One', album: 'Too long');
+        $first = $library->remember(new SongReport('Artist', 'One'));
+        $library->remember(new SongReport('Artist', 'Two'));
+
+        self::assertCount(2, $library->lookUpDue());
+        $song = $library->find($first->id);
+        self::assertSame([SongStatus::New, 0, 1], [$song?->status, $song?->misses, $song?->failures]);
+        self::assertEquals($clock->time->modify('+1 hour'), $song?->nextLookUpAt);
     }
 
     #[Test]

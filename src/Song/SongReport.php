@@ -15,8 +15,6 @@ use AmpedRadio\TrackMetadata\Name\IsrcParser;
  */
 final readonly class SongReport
 {
-    private const float LONGEST_DURATION = 604_800.0;
-
     public string $artist;
 
     public string $title;
@@ -49,6 +47,6 @@ final readonly class SongReport
         $this->album = CleanText::from($album);
         $this->label = CleanText::from($label);
         $this->isrc = $isrc === null ? null : new IsrcParser()->parse($isrc);
-        $this->duration = $duration > 0.0 && $duration <= self::LONGEST_DURATION ? round($duration, 3) : null;
+        $this->duration = Duration::from($duration);
     }
 }

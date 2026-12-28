@@ -19,20 +19,35 @@ Songs with names in alphabets where marks make other letters, such as Japanese, 
 
 ### Added
 
+- `split()` undoes a merge.
+- `correct()` can set the length of a song.
 - `SongLibrary` takes a PSR-3 logger, which hears about services that could not answer and lookups that failed.
 - `Song` has `reportedAlbum`, `reportedLabel`, `reportedIsrc` and `failures`, and methods that give what to look up.
 
 ### Changed
 
-- **Breaking:** your own `SongStorageInterface` has to keep the new values of `Song`. `SongStorageTestCase` checks this.
+- **Breaking:** your own `SongStorageInterface` has to keep the new values of `Song`, and needs `findMerged()`. `SongStorageTestCase` checks this.
 - **Breaking:** a connection with another `PDO::ATTR_ORACLE_NULLS` than `PDO::NULL_NATURAL` is refused, because songs could not be read with it.
-- One lookup that throws no longer stops `lookUpDue()` and `lookUp()`. It is logged, and that song is tried again later.
+- The ISRC and length of a song only come from its first report, a correction or, for the ISRC, a lookup.
+- No more than 20 songs can share one ISRC or name.
+- One lookup that throws, or whose result cannot be saved, no longer stops `lookUpDue()` and `lookUp()`. It is logged, and that song is tried again later.
 - Correcting an ISRC leads to a new lookup.
 - A search uses the first eight words.
 - Error messages no longer repeat the ID that was asked for.
 
+### Security
+
+- A report with another song's ISRC can no longer turn one song into another, for every station.
+- An ISRC only finds or joins songs when the artists are alike too.
+- A result about another artist or title is not used.
+- One wrong length can no longer stick to a song and keep it from being found.
+- What a lookup gives is checked before it is saved: links, pictures, ISRC, year and confidence.
+- Text from services can no longer fake lines in a log.
+
 ### Fixed
 
+- What was found is not saved when a person corrected the ISRC during the lookup.
+- A loop of merged songs or a damaged time in the database gives a `StorageException`.
 - An uncertain match no longer confirms itself. Lookups only use what was reported or corrected, and not what an earlier lookup found.
 - After a better match, the names, ISRC and details of the wrong one are forgotten.
 - On MySQL, a song is no longer added twice when your app's transaction began before another process added it.

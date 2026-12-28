@@ -6,7 +6,6 @@ namespace AmpedRadio\SongLibrary\Tests\Unit\Lookup;
 
 use AmpedRadio\SongLibrary\Lookup\TrackMetadataFinder;
 use AmpedRadio\SongLibrary\Song\Song;
-use AmpedRadio\SongLibrary\Song\SongReport;
 use AmpedRadio\TrackMetadata\Config\ProfilerConfig;
 use AmpedRadio\TrackMetadata\Source\SourceInterface;
 use AmpedRadio\TrackMetadata\Source\TrackCandidate;
@@ -29,9 +28,8 @@ final class TrackMetadataFinderTest extends TestCase
             ->willReturn([new TrackCandidate('test', '1', 'Santana', 'Smooth')]);
         $source->method('complete')->willReturnArgument(0);
 
-        $result = $this->finder($source)->find($this->song('santana', 'smooth')->withDetailsFrom(
-            new SongReport('santana', 'smooth', isrc: 'USAR19900301', duration: 294.0),
-        ));
+        $song = new Song('1', 'Shown', 'Shown', 'santana', 'smooth', new DateTimeImmutable(), isrc: 'USAR19900999', duration: 294.0, reportedIsrc: 'USAR19900301');
+        $result = $this->finder($source)->find($song);
 
         self::assertSame('Santana', $result->track->displayArtist);
         self::assertGreaterThan(0.8, $result->confidence);

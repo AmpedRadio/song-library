@@ -87,6 +87,12 @@ final class MemorySongStorage implements SongStorageInterface
     }
 
     #[Override]
+    public function findMerged(string $intoId): array
+    {
+        return array_reverse(array_values(array_filter($this->songs, static fn(Song $song): bool => $song->mergedInto === $intoId)));
+    }
+
+    #[Override]
     public function due(DateTimeImmutable $at): ?Song
     {
         $due = array_filter($this->songs, static fn(Song $song): bool => $song->nextLookUpAt !== null && $song->nextLookUpAt <= $at);

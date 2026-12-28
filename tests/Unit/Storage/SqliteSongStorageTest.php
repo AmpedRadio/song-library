@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace AmpedRadio\SongLibrary\Tests\Unit\Storage;
 
 use AmpedRadio\SongLibrary\Exception\InvalidArgumentException;
+use AmpedRadio\SongLibrary\Exception\StorageException;
+use AmpedRadio\SongLibrary\Song\SongReport;
+use AmpedRadio\SongLibrary\SongLibrary;
 use AmpedRadio\SongLibrary\Storage\SqlSongStorage;
+use AmpedRadio\SongLibrary\Tests\FakeFinder;
 use AmpedRadio\SongLibrary\Tests\SqlSongStorageTestCase;
 use Override;
 use PDO;
@@ -38,6 +42,16 @@ final class SqliteSongStorageTest extends SqlSongStorageTestCase
         $this->expectException(InvalidArgumentException::class);
 
         new SqlSongStorage(new PDO('sqlite::memory:', options: [PDO::ATTR_ERRMODE => PDO::ERRMODE_SILENT]));
+    }
+
+    #[Test]
+    public function it_reports_a_time_that_cannot_be_read_as_its_own(): void
+    {
+        $song = new SongLibrary($this->storage, new FakeFinder())->remember(new SongReport('Artist', 'One'));
+        $this->pdo->exec("UPDATE test_songs SET created_at = 'tomorrow'");
+        $this->expectException(StorageException::class);
+
+        $this->storage->find($song->id);
     }
 
     #[Override]

@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace AmpedRadio\SongLibrary\Song;
 
+use AmpedRadio\SongLibrary\Storage\LinkJson;
 use AmpedRadio\TrackMetadata\Link\ArtistImage;
 use AmpedRadio\TrackMetadata\Link\ArtworkLink;
 use AmpedRadio\TrackMetadata\Link\ServiceLink;
 use AmpedRadio\TrackMetadata\Lookup\LookupResult;
+use AmpedRadio\TrackMetadata\Name\IsrcParser;
 use DateTimeImmutable;
 use NoDiscard;
 
@@ -32,7 +34,7 @@ final readonly class Song
      * @param DateTimeImmutable|null $nextLookUpAt Null when the song is not looked up any more.
      * @param list<string> $correctedFields What a person has set, such as "title". A lookup never changes these.
      * @param string|null $mergedInto The ID of the song that this one turned out to be.
-     * @param string|null $reportedAlbum As a station or file gave it. Only what was reported or corrected is used for lookups, so that a wrong match cannot confirm itself.
+     * @param string|null $reportedAlbum As the first station or file gave it. Only what was reported or corrected is used for lookups, so that a wrong match cannot confirm itself.
      * @param int $failures How many times in a row a service could not answer.
      */
     public function __construct(
@@ -105,23 +107,19 @@ final readonly class Song
      */
     public function hasDetailsFrom(SongReport $report): bool
     {
-        $details = ['album' => $report->album, 'label' => $report->label, 'isrc' => $report->isrc, 'duration' => $report->duration];
-        $known = ['album' => $this->reportedAlbum, 'label' => $this->reportedLabel, 'isrc' => $this->reportedIsrc, 'duration' => $this->duration];
+        $details = ['album' => [$report->album, $this->album], 'label' => [$report->label, $this->label]];
 
-        return array_all($details, static fn(string|float|null $value, string $field): bool => $value === null || $known[$field] !== null);
+        return array_all($details, fn(array $values, string $field): bool => $values[0] === null || $values[1] !== null || $this->isCorrected($field));
     }
 
     /**
-     * Fills in what is still missing.
+     * Shows an album and label until a lookup finds them. One wrong ISRC or length would mix songs up for every station,
+     * so those only come from the first report.
      */
     #[NoDiscard]
     public function withDetailsFrom(SongReport $report): self
     {
-        return clone($this->withMissing($report->album, $report->label, $report->isrc, $report->duration), [
-            'reportedAlbum' => $this->reportedAlbum ?? $report->album,
-            'reportedLabel' => $this->reportedLabel ?? $report->label,
-            'reportedIsrc' => $this->reportedIsrc ?? $report->isrc,
-        ]);
+        return $this->withMissing($report->album, $report->label, null, null);
     }
 
     #[NoDiscard]
@@ -140,6 +138,7 @@ final readonly class Song
         $isComplete = $result->problems === [];
         $artist = CleanText::from($track->displayArtist) ?? $this->artist;
         $title = CleanText::from($track->displayTitle) ?? $this->title;
+        [$links, $artwork, $artistImages] = [LinkJson::safeLinks($result->links), LinkJson::safeArtwork($result->artwork), LinkJson::safeArtistImages($result->artistImages)];
         // What was found before is of no use when it was about another song.
         $isSame = SongKey::forNames($artist, $title) === SongKey::forNames($this->artist, $this->title);
         $known = $this->status === SongStatus::Found && ! $isSame ? $this->withoutFindings() : $this;
@@ -148,19 +147,19 @@ final readonly class Song
             'title' => $title,
             'album' => CleanText::from($track->album) ?? $known->album,
             'label' => CleanText::from($track->label) ?? $known->label,
-            'isrc' => $track->isrc ?? $known->isrc,
+            'isrc' => ($track->isrc === null ? null : new IsrcParser()->parse($track->isrc)) ?? $known->isrc,
         ];
 
         return clone($this, [
             ...array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
             'genre' => CleanText::from($track->genre) ?? $known->genre,
-            'year' => $track->year ?? $known->year,
+            'year' => $track->year >= 1000 && $track->year <= 9999 ? $track->year : $known->year,
             // A service that could not be reached may have supplied some of these the last time.
-            'links' => $isComplete ? $result->links : $this->combinedLinks($result->links, $known->links),
-            'artwork' => $isComplete || $result->artwork !== [] ? $result->artwork : $known->artwork,
-            'artistImages' => $isComplete || $result->artistImages !== [] ? $result->artistImages : $known->artistImages,
+            'links' => $isComplete ? $links : $this->combinedLinks($links, $known->links),
+            'artwork' => $isComplete || $artwork !== [] ? $artwork : $known->artwork,
+            'artistImages' => $isComplete || $artistImages !== [] ? $artistImages : $known->artistImages,
             'status' => SongStatus::Found,
-            'confidence' => $result->confidence,
+            'confidence' => min(1.0, $result->confidence),
             'misses' => 0,
             'failures' => $isComplete ? 0 : $this->failures + 1,
             'lookedUpAt' => $at,
@@ -192,7 +191,7 @@ final readonly class Song
     }
 
     /**
-     * @param array<'artist'|'title'|'album'|'label'|'isrc', string|null> $values
+     * @param array{artist?: string, title?: string, album?: string|null, label?: string|null, isrc?: string|null, duration?: float|null} $values
      */
     #[NoDiscard]
     public function correctedWith(array $values): self
@@ -227,7 +226,7 @@ final readonly class Song
     #[NoDiscard]
     public function combinedWith(self $other): self
     {
-        $corrected = ['album' => $other->album, 'label' => $other->label, 'isrc' => $other->isrc];
+        $corrected = ['album' => $other->album, 'label' => $other->label, 'isrc' => $other->isrc, 'duration' => $other->duration];
         $song = $this
             ->correctedWith(array_filter($corrected, fn(string $field): bool => $other->isCorrected($field) && ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY))
             ->withMissing($other->album, $other->label, $other->isrc, $other->duration);
@@ -277,6 +276,48 @@ final readonly class Song
     }
 
     /**
+     * To look it up by its names alone.
+     */
+    #[NoDiscard]
+    public function withoutIsrc(): self
+    {
+        return clone($this, ['isrc' => null, 'reportedIsrc' => null]);
+    }
+
+    /**
+     * Makes a merged song one of its own again, with the names it had.
+     */
+    #[NoDiscard]
+    public function separated(DateTimeImmutable $next): self
+    {
+        return clone($this->withConfirmedNames(), ['mergedInto' => null, 'nextLookUpAt' => $next]);
+    }
+
+    /**
+     * Forgets everything that may have come from a song that was merged into this one by mistake.
+     */
+    #[NoDiscard]
+    public function withoutDetailsOf(self $other, DateTimeImmutable $next): self
+    {
+        $own = ['album' => $this->album, 'label' => $this->label, 'isrc' => $this->isrc, 'duration' => $this->duration];
+        $others = ['album' => $other->album, 'label' => $other->label, 'isrc' => $other->isrc, 'duration' => $other->duration];
+        $taken = array_filter($own, static fn(string|float|null $value, string $field): bool => $value === $others[$field] && $other->isCorrected($field), ARRAY_FILTER_USE_BOTH);
+        $song = clone($this, ['correctedFields' => array_values(array_diff($this->correctedFields, array_keys($taken)))]);
+
+        return clone($song->withConfirmedNames()->startedOver($next), [
+            'duration' => $song->isCorrected('duration') || $this->duration !== $other->duration ? $this->duration : null,
+        ]);
+    }
+
+    /**
+     * Songs that a person named are never joined without a person's help.
+     */
+    private function withConfirmedNames(): self
+    {
+        return $this->correctedWith(['artist' => $this->artist, 'title' => $this->title]);
+    }
+
+    /**
      * Only what was reported or corrected, apart from the names.
      */
     private function withoutFindings(): self
@@ -295,13 +336,10 @@ final readonly class Song
 
     private function withMissing(?string $album, ?string $label, ?string $isrc, ?float $duration): self
     {
-        $values = ['album' => $this->album ?? $album, 'label' => $this->label ?? $label, 'isrc' => $this->isrc ?? $isrc];
+        $values = ['album' => $this->album ?? $album, 'label' => $this->label ?? $label, 'isrc' => $this->isrc ?? $isrc, 'duration' => $this->duration ?? $duration];
 
-        return clone($this, [
-            // A person may have emptied one on purpose.
-            ...array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY),
-            'duration' => $this->duration ?? $duration,
-        ]);
+        // A person may have emptied one on purpose.
+        return clone($this, array_filter($values, fn(string $field): bool => ! $this->isCorrected($field), ARRAY_FILTER_USE_KEY));
     }
 
     /**

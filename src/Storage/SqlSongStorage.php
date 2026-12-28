@@ -256,6 +256,12 @@ final class SqlSongStorage implements SongStorageInterface
     }
 
     #[Override]
+    public function findMerged(string $intoId): array
+    {
+        return $this->select('merged_into = ?', [$intoId], 'id');
+    }
+
+    #[Override]
     public function due(DateTimeImmutable $at): ?Song
     {
         return array_first($this->select('next_look_up_at <= ?', [$this->time($at)], 'next_look_up_at, id', limit: 1));
@@ -377,7 +383,7 @@ final class SqlSongStorage implements SongStorageInterface
             array_combine(self::COLUMNS, $values),
         );
         $read = static fn(string $column): string => $row[$column] ?? throw new StorageException("The column {$column} is empty.");
-        $time = static fn(string $column): ?DateTimeImmutable => $row[$column] === null ? null : new DateTimeImmutable($row[$column], new DateTimeZone('UTC'));
+        $time = fn(string $column): ?DateTimeImmutable => $row[$column] === null ? null : $this->readTime($row[$column]);
 
         return new Song(
             id: $read('id'),
@@ -385,7 +391,7 @@ final class SqlSongStorage implements SongStorageInterface
             title: $read('title'),
             originalArtist: $read('original_artist'),
             originalTitle: $read('original_title'),
-            createdAt: new DateTimeImmutable($read('created_at'), new DateTimeZone('UTC')),
+            createdAt: $this->readTime($read('created_at')),
             status: SongStatus::tryFrom($read('status')) ?? SongStatus::New,
             album: $row['album'],
             label: $row['label'],
@@ -407,6 +413,13 @@ final class SqlSongStorage implements SongStorageInterface
             reportedIsrc: $row['reported_isrc'],
             failures: (int) $read('failures'),
         );
+    }
+
+    private function readTime(string $time): DateTimeImmutable
+    {
+        $read = DateTimeImmutable::createFromFormat(self::TIME_FORMAT, $time, new DateTimeZone('UTC'));
+
+        return $read === false ? throw new StorageException('A time in the database cannot be read.') : $read;
     }
 
     /**

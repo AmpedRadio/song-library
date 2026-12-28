@@ -10,7 +10,9 @@ use AmpedRadio\SongLibrary\Exception\SongNotFoundException;
 use AmpedRadio\SongLibrary\Exception\StorageException;
 use AmpedRadio\SongLibrary\Lookup\SongFinderInterface;
 use AmpedRadio\SongLibrary\Song\CleanText;
+use AmpedRadio\SongLibrary\Song\Duration;
 use AmpedRadio\SongLibrary\Song\PlainText;
+use AmpedRadio\SongLibrary\Song\SameSong;
 use AmpedRadio\SongLibrary\Song\Song;
 use AmpedRadio\SongLibrary\Song\SongKey;
 use AmpedRadio\SongLibrary\Song\SongReport;
@@ -21,7 +23,6 @@ use AmpedRadio\SongLibrary\Storage\SongStorageInterface;
 use AmpedRadio\TrackMetadata\Lookup\LookupResult;
 use AmpedRadio\TrackMetadata\Lookup\MatchScorer;
 use AmpedRadio\TrackMetadata\Name\IsrcParser;
-use AmpedRadio\TrackMetadata\Name\TrackNameParser;
 use AmpedRadio\TrackMetadata\TrackProfile;
 use DateTimeImmutable;
 use Psr\Clock\ClockInterface;
@@ -51,8 +52,13 @@ final readonly class SongLibrary
     /** Every word takes time, and visitors can type a lot of them. */
     private const int MOST_WORDS = 8;
 
+    /** Songs with one ISRC or name. A hostile station could make up thousands, and each report would compare them all. */
+    private const int MOST_PER_KEY = 20;
+
     /** Two songs are only joined without a person's help when the services are this sure. */
     private const float SURE = 0.95;
+
+    private SameSong $names;
 
     /**
      * @param LoggerInterface $logger Hears about lookups that failed, such as when a service is down.
@@ -62,9 +68,11 @@ final readonly class SongLibrary
         private SongFinderInterface $finder,
         private LibraryConfig $config = new LibraryConfig(),
         private ClockInterface $clock = new SystemClock(),
-        private MatchScorer $scorer = new MatchScorer(),
+        MatchScorer $scorer = new MatchScorer(),
         private LoggerInterface $logger = new NullLogger(),
-    ) {}
+    ) {
+        $this->names = new SameSong($scorer);
+    }
 
     /**
      * Gives the song that this is, and adds it when it is new. Details that were missing are filled in.
@@ -74,34 +82,45 @@ final readonly class SongLibrary
     public function remember(SongReport $report): Song
     {
         $known = $this->known($report);
-        $nameKey = SongKey::forNames($report->artist, $report->title);
 
         // Almost every song is known and complete, so this needs no lock.
-        if ($known !== null && $known->hasDetailsFrom($report) && $this->hasKey($known, $nameKey)) {
+        if ($known !== null && $known->hasDetailsFrom($report)) {
             return $known;
         }
 
-        return $this->storage->lock(function () use ($report, $nameKey): Song {
+        return $this->storage->lock(function () use ($report): Song {
             // Another process may have added it in the meantime.
             $known = $this->known($report);
+
+            if ($known !== null) {
+                $song = $known->withDetailsFrom($report);
+                $this->storage->save($song);
+
+                return $song;
+            }
+
             $now = $this->now();
-            $song = ($known ?? new Song(
+            $song = new Song(
                 id: $this->newId($now),
                 artist: $report->artist,
                 title: $report->title,
                 originalArtist: $report->artist,
                 originalTitle: $report->title,
                 createdAt: $now,
+                album: $report->album,
+                label: $report->label,
+                isrc: $report->isrc,
+                duration: $report->duration,
                 nextLookUpAt: $now,
-            ))->withDetailsFrom($report);
-
+                reportedAlbum: $report->album,
+                reportedLabel: $report->label,
+                reportedIsrc: $report->isrc,
+            );
             $this->storage->save($song);
-            $this->storage->addKey($nameKey, $song->id);
+            $this->share(SongKey::forNames($report->artist, $report->title), $song);
 
-            $isrc = $song->isrcToLookUp();
-
-            if ($isrc !== null) {
-                $this->storage->addKey(SongKey::forIsrc($isrc), $song->id);
+            if ($report->isrc !== null) {
+                $this->share(SongKey::forIsrc($report->isrc), $song);
             }
 
             return $song;
@@ -116,8 +135,14 @@ final readonly class SongLibrary
     public function find(string $id): ?Song
     {
         $song = $this->storage->find($id);
+        $passed = [];
 
         while ($song?->mergedInto !== null) {
+            if (isset($passed[$song->id])) {
+                throw new StorageException('These songs were merged into each other. The database is damaged.');
+            }
+
+            $passed[$song->id] = true;
             $song = $this->storage->find($song->mergedInto);
         }
 
@@ -198,14 +223,16 @@ final readonly class SongLibrary
     /**
      * Sets what a person knows better. Lookups never change it again.
      *
-     * Null leaves a value as it is, and empty text removes an album, label or ISRC. Correcting the artist confirms the
+     * Null leaves a value as it is. Empty text removes an album, label or ISRC, and 0 removes a length. Correcting the artist confirms the
      * title, and the other way around. When that makes it another song, what was found is removed, and it is looked up
-     * again. Another ISRC only leads to a new lookup. When the library already has that song, the two become one.
+     * again. Another ISRC or length only leads to a new lookup. When the library already has that song, the two become one.
+     *
+     * @param float|null $duration The length of the song in seconds.
      *
      * @return Song The song as it is now. Its ID can be another one.
      *
      * @throws SongNotFoundException
-     * @throws InvalidArgumentException when the artist or title is empty, or the ISRC is not valid
+     * @throws InvalidArgumentException when the artist or title is empty, or the ISRC or length is not valid
      * @throws StorageException
      */
     public function correct(
@@ -215,6 +242,7 @@ final readonly class SongLibrary
         ?string $album = null,
         ?string $label = null,
         ?string $isrc = null,
+        ?float $duration = null,
     ): Song {
         $values = [];
 
@@ -234,6 +262,10 @@ final readonly class SongLibrary
             $values['isrc'] = trim($isrc) === '' ? null : new IsrcParser()->parse($isrc) ?? throw new InvalidArgumentException('The ISRC is not valid.');
         }
 
+        if ($duration !== null) {
+            $values['duration'] = abs($duration) < 0.001 ? null : Duration::from($duration) ?? throw new InvalidArgumentException('The length is not valid.');
+        }
+
         return $this->storage->lock(function () use ($id, $values): Song {
             $song = $this->get($id);
 
@@ -245,7 +277,7 @@ final readonly class SongLibrary
 
             if (SongKey::forSong($corrected) !== SongKey::forSong($song)) {
                 $corrected = $corrected->startedOver($this->now());
-            } elseif ($corrected->isrc !== null && $corrected->isrc !== $song->isrc) {
+            } elseif ([$corrected->isrc, $corrected->duration] !== [$song->isrc, $song->duration]) {
                 // It can lead to a better match.
                 $corrected = $corrected->dueAt($this->now());
             }
@@ -284,18 +316,98 @@ final readonly class SongLibrary
         });
     }
 
-    private function known(SongReport $report): ?Song
+    /**
+     * Undoes a merge. Give the ID of the song that disappeared.
+     *
+     * Its names lead to it again. The other song forgets what it may have taken over, and both are looked up again. A
+     * lookup never joins them again, because a person said that they are different. Songs that were merged into this one
+     * before stay with it.
+     *
+     * @return Song The one that is on its own again.
+     *
+     * @throws SongNotFoundException
+     * @throws InvalidArgumentException when it was not merged
+     * @throws StorageException
+     */
+    public function split(string $id): Song
     {
-        foreach ($report->isrc === null ? [] : $this->storage->findByKey(SongKey::forIsrc($report->isrc)) as $song) {
-            // Files can carry another song's ISRC, so a name has to agree.
-            if ($this->isSameTitle($song, $report->title)) {
-                return $song;
-            }
+        $merged = $this->storage->find($id) ?? throw $this->notFound();
+
+        if ($merged->mergedInto === null) {
+            throw new InvalidArgumentException('This song was not merged.');
         }
 
-        $songs = $this->storage->findByKey(SongKey::forNames($report->artist, $report->title));
+        return $this->storage->lock(function () use ($id, $merged): Song {
+            $other = $this->get($id);
 
-        return $this->closestInLength($songs, $report->duration);
+            // Another process may have split them in the meantime.
+            if ($other->id === $merged->id) {
+                return $other;
+            }
+
+            $now = $this->now();
+            $family = $this->withMerged($merged);
+            $song = $merged->separated($now);
+            $rest = $other->withoutDetailsOf($merged, $now);
+            $this->storage->save($song);
+            $this->storage->save($rest);
+            $own = [...$this->keys($song), ...array_merge(...array_map($this->keys(...), $family))];
+
+            foreach (array_unique($own) as $key) {
+                if (! in_array($key, $this->keys($rest), true)) {
+                    $this->storage->removeKey($key, $rest->id);
+                }
+
+                $this->share($key, $song);
+            }
+
+            return $song;
+        });
+    }
+
+    /**
+     * @return list<Song> The song, and all that were merged into it.
+     */
+    private function withMerged(Song $song): array
+    {
+        $family = [$song];
+
+        // The list grows while this goes through it.
+        for ($position = 0; $position < count($family); $position++) {
+            array_push($family, ...$this->storage->findMerged($family[$position]->id));
+        }
+
+        return $family;
+    }
+
+    /**
+     * @return list<string> What a song should be found by.
+     */
+    private function keys(Song $song): array
+    {
+        $isrc = $song->isrcToLookUp();
+
+        return [
+            SongKey::forNames($song->originalArtist, $song->originalTitle),
+            SongKey::forSong($song),
+            ...($isrc === null ? [] : [SongKey::forIsrc($isrc)]),
+        ];
+    }
+
+    private function known(SongReport $report): ?Song
+    {
+        $sameNames = $this->storage->findByKey(SongKey::forNames($report->artist, $report->title));
+        $sameIsrc = array_filter(
+            $report->isrc === null ? [] : $this->storage->findByKey(SongKey::forIsrc($report->isrc)),
+            fn(Song $song): bool => $this->names->hasNames($song, $report->artist, $report->title),
+        );
+        $ids = array_column($sameIsrc, 'id');
+
+        return array_find($sameNames, static fn(Song $song): bool => in_array($song->id, $ids, true))
+            ?? $this->closestInLength($sameNames, $report->duration)
+            ?? array_first($sameIsrc)
+            // There is no room for another one.
+            ?? (count($sameNames) >= self::MOST_PER_KEY ? array_first($sameNames) : null);
     }
 
     /**
@@ -304,7 +416,8 @@ final readonly class SongLibrary
     private function closestInLength(array $songs, ?float $duration): ?Song
     {
         if ($duration === null) {
-            return array_first($songs);
+            // One that a service or a person knows is more likely than one that was only reported.
+            return array_find($songs, static fn(Song $song): bool => $song->status === SongStatus::Found || $song->correctedFields !== []) ?? array_first($songs);
         }
 
         $fitting = array_filter($songs, fn(Song $song): bool => $this->isSameLength($song->duration, $duration));
@@ -319,13 +432,14 @@ final readonly class SongLibrary
         return $first === null || $second === null || abs($first - $second) <= $this->config->lengthTolerance;
     }
 
-    private function isSameTitle(Song $song, string $title): bool
+    /**
+     * Lets a song be found by a key, unless too many have it already.
+     */
+    private function share(string $key, Song $song): void
     {
-        $names = new TrackNameParser();
-        $name = $names->title($title)->name;
-
-        return SongKey::versions($song->titleToLookUp()) === SongKey::versions($title)
-            && array_any([$song->titleToLookUp(), $song->title], fn(string $known): bool => $this->scorer->areSimilar($names->title($known)->name, $name));
+        if (count($this->storage->findByKey($key)) < self::MOST_PER_KEY) {
+            $this->storage->addKey($key, $song->id);
+        }
     }
 
     private function claim(Song $song): Song
@@ -344,11 +458,24 @@ final readonly class SongLibrary
         // This can take a while, so nothing is locked here.
         $result = $this->result($claimed);
 
+        try {
+            return $this->saved($claimed, $result);
+        } catch (StorageException $exception) {
+            // When the database is down, this fails too. Otherwise only this result could not be saved.
+            $song = $this->saved($claimed, $this->nothing(['storage' => 'The result could not be saved.']));
+            $this->logger->error('What was found about song {song} could not be saved.', ['song' => $claimed->id, 'exception' => $exception]);
+
+            return $song;
+        }
+    }
+
+    private function saved(Song $claimed, LookupResult $result): Song
+    {
         return $this->storage->lock(function () use ($claimed, $result): Song {
             $song = $this->get($claimed->id);
 
-            // Someone corrected or merged it in the meantime, so this result can be about another song.
-            if ($song->id !== $claimed->id || $this->nameKey($song) !== $this->nameKey($claimed)) {
+            // Someone corrected, merged or claimed it in the meantime, so this result can be about another song.
+            if ($song->id !== $claimed->id || $this->nameKey($song) !== $this->nameKey($claimed) || ! $this->isClaimed($song, $claimed)) {
                 return $song;
             }
 
@@ -381,24 +508,79 @@ final readonly class SongLibrary
     }
 
     /**
-     * One lookup that goes wrong should not stop the others.
+     * One lookup that goes wrong should not stop the others. A result about another song counts as nothing.
      */
     private function result(Song $song): LookupResult
+    {
+        $result = $this->answer($song);
+
+        if ($this->isAbout($song, $result)) {
+            return $result;
+        }
+
+        if ($song->isrcToLookUp() !== null) {
+            // It was reported with another song's ISRC. The names can still find the right one.
+            $again = $this->answer($song->withoutIsrc());
+
+            if ($this->isAbout($song, $again)) {
+                return $again;
+            }
+        }
+
+        return $this->nothing($result->problems);
+    }
+
+    private function answer(Song $song): LookupResult
     {
         try {
             $result = $this->finder->find($song);
         } catch (Throwable $exception) {
             $this->logger->error('The lookup of song {song} failed.', ['song' => $song->id, 'exception' => $exception]);
-            $nothing = new TrackProfile(artist: null, title: null, album: null, displayArtist: null, displayTitle: null);
 
-            return new LookupResult(track: $nothing, original: $nothing, country: '', problems: ['finder' => 'The lookup failed.']);
+            return $this->nothing(['finder' => 'The lookup failed.']);
         }
 
         foreach ($result->problems as $source => $problem) {
-            $this->logger->warning('{source} could not answer about song {song}: {problem}', ['source' => $source, 'song' => $song->id, 'problem' => $problem]);
+            // Services choose these texts, so they could fake lines in a log.
+            $this->logger->warning('{source} could not answer about song {song}: {problem}', [
+                'source' => CleanText::from("{$source}"),
+                'song' => $song->id,
+                'problem' => CleanText::from($problem),
+            ]);
         }
 
         return $result;
+    }
+
+    private function isAbout(Song $song, LookupResult $result): bool
+    {
+        if (! is_finite($result->confidence)) {
+            return false;
+        }
+
+        // What a person typed is trusted, and so is the song that it leads to.
+        if ($result->confidence <= 0.0 || ($song->isCorrected('isrc') && $song->isrc !== null)) {
+            return true;
+        }
+
+        return $this->names->isTitle($song->titleToLookUp(), $result->track->displayTitle ?? $song->titleToLookUp())
+            && $this->names->isLikelyArtist($song->artistToLookUp(), $result->track->displayArtist ?? $song->artistToLookUp());
+    }
+
+    /**
+     * @param array<string, string> $problems
+     */
+    private function nothing(array $problems = []): LookupResult
+    {
+        $nothing = new TrackProfile(artist: null, title: null, album: null, displayArtist: null, displayTitle: null);
+
+        return new LookupResult(track: $nothing, original: $nothing, country: '', problems: $problems);
+    }
+
+    private function isClaimed(Song $song, Song $claimed): bool
+    {
+        return $song->nextLookUpAt !== null && $claimed->nextLookUpAt !== null
+            && UtcTime::between($song->nextLookUpAt, $claimed->nextLookUpAt) === 0.0;
     }
 
     /**
@@ -420,7 +602,7 @@ final readonly class SongLibrary
                 }
             }
 
-            $this->storage->addKey($key, $song->id);
+            $this->share($key, $song);
         }
 
         return $song;
@@ -428,8 +610,7 @@ final readonly class SongLibrary
 
     private function isSameSong(Song $song, Song $other): bool
     {
-        return $this->isSameLength($song->duration, $other->duration)
-            && ($this->isSameTitle($other, $song->titleToLookUp()) || $this->isSameTitle($other, $song->title));
+        return $this->isSameLength($song->duration, $other->duration) && $this->names->isSame($song, $other);
     }
 
     /**
@@ -446,11 +627,6 @@ final readonly class SongLibrary
         foreach (array_diff(array_filter([$before->isrc, $before->reportedIsrc], is_string(...)), [$now->isrc, $now->isrcToLookUp()]) as $isrc) {
             $this->storage->removeKey(SongKey::forIsrc($isrc), $before->id);
         }
-    }
-
-    private function hasKey(Song $song, string $key): bool
-    {
-        return array_any($this->storage->findByKey($key), static fn(Song $other): bool => $other->id === $song->id);
     }
 
     private function join(Song $duplicate, Song $song): Song
@@ -498,7 +674,12 @@ final readonly class SongLibrary
 
     private function get(string $id): Song
     {
-        return $this->find($id) ?? throw new SongNotFoundException('There is no song with this ID.');
+        return $this->find($id) ?? throw $this->notFound();
+    }
+
+    private function notFound(): SongNotFoundException
+    {
+        return new SongNotFoundException('There is no song with this ID.');
     }
 
     private function now(): DateTimeImmutable
